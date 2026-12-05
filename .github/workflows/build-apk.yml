@@ -1,0 +1,72 @@
+
+name: Build Sarvesh APK
+
+on:
+  workflow_dispatch:
+  push:
+    paths:
+      - 'Jarvis-all-code.txt'
+      - '.github/workflows/build-apk.yml'
+
+jobs:
+  build:
+    runs-on: ubuntu-latest
+
+    steps:
+      - name: Checkout repository
+        uses: actions/checkout@v4
+
+      - name: Extract Android project
+        run: |
+          python3 - <<'PY'
+          from pathlib import Path
+          import re
+
+          source = Path("Jarvis-all-code.txt").read_text(encoding="utf-8")
+          files = {}
+          current = None
+
+          for line in source.splitlines(keepends=True):
+              match = re.match(r"=== FILE: (.+) ===\s*$", line.rstrip("\n"))
+              if match:
+                  current = match.group(1).removeprefix("./")
+                  files[current] = []
+              elif current is not None:
+                  files[current].append(line)
+
+          if not files:
+              raise SystemExit("No project files found")
+
+          for name, lines in files.items():
+              path = Path(name)
+              path.parent.mkdir(parents=True, exist_ok=True)
+              path.write_text("".join(lines).lstrip("\n"), encoding="utf-8")
+              print("Created", path)
+          PY
+
+      - name: Set up Java
+        uses: actions/setup-java@v4
+        with:
+          distribution: temurin
+          java-version: '17'
+
+      - name: Set up Android SDK
+        uses: android-actions/setup-android@v3
+
+      - name: Install SDK packages
+        run: sdkmanager "platforms;android-34" "build-tools;34.0.0"
+
+      - name: Set up Gradle
+        uses: gradle/actions/setup-gradle@v4
+        with:
+          gradle-version: '8.7'
+
+      - name: Build APK
+        run: gradle assembleDebug
+
+      - name: Upload APK
+        uses: actions/upload-artifact@v4
+        with:
+          name: Sarvesh-APK
+          path: app/build/outputs/apk/debug/app-debug.apk
+          
