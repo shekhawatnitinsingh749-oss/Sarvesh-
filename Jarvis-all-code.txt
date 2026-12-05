@@ -7,7 +7,7 @@ plugins { id("com.android.application"); id("org.jetbrains.kotlin.android") }
 android {
     namespace = "com.nitin.jarvis"
     compileSdk = 34
-    defaultConfig { applicationId = "com.nitin.jarvis"; minSdk = 26; targetSdk = 34; versionCode = 1; versionName = "1.0" }
+    defaultConfig { applicationId = "com.nitin.jarvis"; minSdk = 26; targetSdk = 34; versionCode = 2; versionName = "1.1" }
     compileOptions { sourceCompatibility = JavaVersion.VERSION_17; targetCompatibility = JavaVersion.VERSION_17 }
     kotlinOptions { jvmTarget = "17" }
 }
@@ -32,6 +32,12 @@ dependencies { implementation("androidx.core:core-ktx:1.13.1") }
     <uses-permission android:name="android.permission.READ_PHONE_STATE"/>
     <uses-permission android:name="android.permission.READ_CALL_LOG"/>
     <uses-permission android:name="android.permission.SEND_SMS"/>
+
+    <queries>
+        <intent><action android:name="android.speech.RecognitionService"/></intent>
+        <intent><action android:name="android.intent.action.TTS_SERVICE"/></intent>
+        <intent><action android:name="android.speech.action.RECOGNIZE_SPEECH"/></intent>
+    </queries>
 
     <application android:label="@string/app_name" android:theme="@android:style/Theme.Material.Light.NoActionBar">
         <activity android:name=".MainActivity" android:exported="true">
@@ -213,6 +219,7 @@ import android.telephony.SmsManager
 import android.telephony.TelephonyManager
 import android.telecom.TelecomManager
 import android.media.AudioManager
+import android.widget.Toast
 
 class JarvisService : Service(), TextToSpeech.OnInitListener {
     private val h = Handler(Looper.getMainLooper())
@@ -225,6 +232,9 @@ class JarvisService : Service(), TextToSpeech.OnInitListener {
     private var autoAnswering = false
     private var userAnswered = false
     private var ringNum: String? = null
+    private val wakeRx = Regex("(sarvesh|sarwesh|servesh|sarvesha|sarvash|सर्वेश|सरवेश|सर्वेस|jarvis|जार्विस)", RegexOption.IGNORE_CASE)
+
+    private fun toast(s: String) { h.post { Toast.makeText(this, s, Toast.LENGTH_SHORT).show() } }
 
     private fun missedMsg(): String = (getSharedPreferences("j", MODE_PRIVATE).getString("msg", "") ?: "").ifBlank {
         "Namaste, main abhi call nahi utha sakta. Apna message ya kaam bata dijiye, main jaldi wapas call karunga." }
@@ -287,7 +297,12 @@ class JarvisService : Service(), TextToSpeech.OnInitListener {
         if (Build.VERSION.SDK_INT >= 33) registerReceiver(callRx, f, Context.RECEIVER_EXPORTED) else registerReceiver(callRx, f)
     }
 
-    override fun onInit(s: Int) { tts.language = Locale("hi", "IN"); listen() }
+    override fun onInit(s: Int) {
+        tts.language = Locale("hi", "IN")
+        if (!SpeechRecognizer.isRecognitionAvailable(this)) toast("Google voice service nahi mili. Google app update karo.")
+        toast("Sarvesh chalu: bolo Hello Sarvesh")
+        listen()
+    }
 
     private fun say(t: String, after: () -> Unit = { listen() }) {
         sr?.cancel()
@@ -306,10 +321,16 @@ class JarvisService : Service(), TextToSpeech.OnInitListener {
             sr = SpeechRecognizer.createSpeechRecognizer(this)
             sr?.setRecognitionListener(object : RecognitionListener {
                 override fun onResults(r: Bundle?) {
-                    val t = r?.getStringArrayList(SpeechRecognizer.RESULTS_RECOGNITION)?.firstOrNull() ?: ""
+                    val list = r?.getStringArrayList(SpeechRecognizer.RESULTS_RECOGNITION) ?: arrayListOf()
+                    val t = list.firstOrNull { wakeRx.containsMatchIn(it) } ?: list.firstOrNull() ?: ""
+                    if (t.isNotBlank()) toast("Suna: $t")
                     handle(t)
                 }
-                override fun onError(e: Int) { h.postDelayed({ if (!busy) { commandMode = commandMode && e == SpeechRecognizer.ERROR_NO_MATCH; listen() } }, 600) }
+                override fun onError(e: Int) {
+                    if (e != 6 && e != 7) toast("Mic error $e")
+                    val d = if (e == SpeechRecognizer.ERROR_RECOGNIZER_BUSY) 1500L else 400L
+                    h.postDelayed({ if (!busy) { commandMode = commandMode && e == 7; listen() } }, d)
+                }
                 override fun onReadyForSpeech(p: Bundle?) {}
                 override fun onBeginningOfSpeech() {}
                 override fun onRmsChanged(v: Float) {}
@@ -320,14 +341,16 @@ class JarvisService : Service(), TextToSpeech.OnInitListener {
             })
             sr?.startListening(Intent(RecognizerIntent.ACTION_RECOGNIZE_SPEECH)
                 .putExtra(RecognizerIntent.EXTRA_LANGUAGE_MODEL, RecognizerIntent.LANGUAGE_MODEL_FREE_FORM)
-                .putExtra(RecognizerIntent.EXTRA_LANGUAGE, "hi-IN"))
+                .putExtra(RecognizerIntent.EXTRA_LANGUAGE, "hi-IN")
+                .putExtra(RecognizerIntent.EXTRA_CALLING_PACKAGE, packageName)
+                .putExtra(RecognizerIntent.EXTRA_MAX_RESULTS, 3))
         }
     }
 
     private fun handle(text: String) {
         if (text.isBlank()) { listen(); return }
         if (commandMode) { commandMode = false; ask(text); return }
-        val m = Regex("(sarvesh|sarwesh|servesh|sarvesha|सर्वेश|सरवेश|jarvis|जार्विस)", RegexOption.IGNORE_CASE).find(text)
+        val m = wakeRx.find(text)
         if (m == null) { listen(); return }
         wakeScreen()
         val rest = text.substring(m.range.last + 1).trim(' ', ',', '.', '!')
@@ -344,11 +367,12 @@ class JarvisService : Service(), TextToSpeech.OnInitListener {
     private fun ask(q: String) {
         busy = true
         Thread {
-            val out = try { claude(q) } catch (e: Exception) { JSONObject().put("say", "Network ya API key mein dikkat hai.") }
+            val out = try { claude(q) } catch (e: Exception) { toast("API error: ${e.message}"); JSONObject().put("say", "Network ya API key mein dikkat hai.") }
             h.post {
                 val results = StringBuilder()
                 out.optJSONArray("actions")?.let { a -> for (i in 0 until a.length()) {
                     val r = Actions.run(this, a.getJSONObject(i)); results.append(r).append("; ") } }
+                if (results.isNotEmpty()) toast(results.toString())
                 val sayText = out.optString("say", "Ho gaya.")
                 hist.put(JSONObject().put("role", "user").put("content", q))
                 hist.put(JSONObject().put("role", "assistant").put("content", out.toString()))
@@ -378,6 +402,7 @@ Sirf wahi actions do jo user ne maange. Samay: ${java.util.Date()}"""
         c.setRequestProperty("content-type", "application/json")
         c.outputStream.use { it.write(body.toString().toByteArray()) }
         val resp = (if (c.responseCode < 300) c.inputStream else c.errorStream).bufferedReader().readText()
+        if (c.responseCode >= 300) toast("API ${c.responseCode}: ${resp.take(120)}")
         val txt = JSONObject(resp).getJSONArray("content").getJSONObject(0).getString("text")
         val s = txt.indexOf('{'); val e = txt.lastIndexOf('}')
         return if (s >= 0 && e > s) JSONObject(txt.substring(s, e + 1)) else JSONObject().put("say", txt)
