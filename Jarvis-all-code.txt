@@ -1,0 +1,460 @@
+=== FILE: ./gradle.properties ===
+android.useAndroidX=true
+org.gradle.jvmargs=-Xmx2g
+
+=== FILE: ./app/build.gradle.kts ===
+plugins { id("com.android.application"); id("org.jetbrains.kotlin.android") }
+android {
+    namespace = "com.nitin.jarvis"
+    compileSdk = 34
+    defaultConfig { applicationId = "com.nitin.jarvis"; minSdk = 26; targetSdk = 34; versionCode = 1; versionName = "1.0" }
+    compileOptions { sourceCompatibility = JavaVersion.VERSION_17; targetCompatibility = JavaVersion.VERSION_17 }
+    kotlinOptions { jvmTarget = "17" }
+}
+dependencies { implementation("androidx.core:core-ktx:1.13.1") }
+
+=== FILE: ./app/src/main/AndroidManifest.xml ===
+<?xml version="1.0" encoding="utf-8"?>
+<manifest xmlns:android="http://schemas.android.com/apk/res/android">
+    <uses-permission android:name="android.permission.INTERNET"/>
+    <uses-permission android:name="android.permission.RECORD_AUDIO"/>
+    <uses-permission android:name="android.permission.CALL_PHONE"/>
+    <uses-permission android:name="android.permission.ANSWER_PHONE_CALLS"/>
+    <uses-permission android:name="android.permission.READ_CONTACTS"/>
+    <uses-permission android:name="android.permission.MODIFY_AUDIO_SETTINGS"/>
+    <uses-permission android:name="android.permission.SET_ALARM"/>
+    <uses-permission android:name="android.permission.SYSTEM_ALERT_WINDOW"/>
+    <uses-permission android:name="android.permission.QUERY_ALL_PACKAGES"/>
+    <uses-permission android:name="android.permission.POST_NOTIFICATIONS"/>
+    <uses-permission android:name="android.permission.FOREGROUND_SERVICE"/>
+    <uses-permission android:name="android.permission.FOREGROUND_SERVICE_MICROPHONE"/>
+    <uses-permission android:name="android.permission.WAKE_LOCK"/>
+    <uses-permission android:name="android.permission.READ_PHONE_STATE"/>
+    <uses-permission android:name="android.permission.READ_CALL_LOG"/>
+    <uses-permission android:name="android.permission.SEND_SMS"/>
+
+    <application android:label="@string/app_name" android:theme="@android:style/Theme.Material.Light.NoActionBar">
+        <activity android:name=".MainActivity" android:exported="true">
+            <intent-filter>
+                <action android:name="android.intent.action.MAIN"/>
+                <category android:name="android.intent.category.LAUNCHER"/>
+            </intent-filter>
+        </activity>
+        <service android:name=".JarvisService" android:exported="false" android:foregroundServiceType="microphone"/>
+        <service android:name=".JarvisAccessibility" android:exported="true"
+            android:permission="android.permission.BIND_ACCESSIBILITY_SERVICE">
+            <intent-filter><action android:name="android.accessibilityservice.AccessibilityService"/></intent-filter>
+            <meta-data android:name="android.accessibilityservice" android:resource="@xml/accessibility_config"/>
+        </service>
+    </application>
+</manifest>
+
+=== FILE: ./app/src/main/java/com/nitin/jarvis/Actions.kt ===
+package com.nitin.jarvis
+
+import android.content.Context
+import android.content.Intent
+import android.hardware.camera2.CameraManager
+import android.media.AudioManager
+import android.net.Uri
+import android.provider.AlarmClock
+import android.provider.ContactsContract
+import android.telecom.TelecomManager
+import org.json.JSONObject
+
+object Actions {
+    private fun launch(c: Context, i: Intent) { i.addFlags(Intent.FLAG_ACTIVITY_NEW_TASK); c.startActivity(i) }
+
+    fun run(c: Context, a: JSONObject): String {
+        val acc = JarvisAccessibility.inst
+        return try {
+            when (a.optString("type")) {
+                "open_app" -> openApp(c, a.getString("name"))
+                "call" -> call(c, a.getString("target"), a.optBoolean("speaker", true))
+                "answer_call" -> { (c.getSystemService(Context.TELECOM_SERVICE) as TelecomManager).acceptRingingCall()
+                    speaker(c, true); "call attended" }
+                "end_call" -> { (c.getSystemService(Context.TELECOM_SERVICE) as TelecomManager).endCall(); "call ended" }
+                "torch" -> torch(c, a.optBoolean("on", true))
+                "volume" -> volume(c, a.optInt("level", 50))
+                "alarm" -> { launch(c, Intent(AlarmClock.ACTION_SET_ALARM).putExtra(AlarmClock.EXTRA_HOUR, a.getInt("hour"))
+                    .putExtra(AlarmClock.EXTRA_MINUTES, a.optInt("minute", 0)).putExtra(AlarmClock.EXTRA_SKIP_UI, true)); "alarm set" }
+                "timer" -> { launch(c, Intent(AlarmClock.ACTION_SET_TIMER).putExtra(AlarmClock.EXTRA_LENGTH, a.getInt("seconds"))
+                    .putExtra(AlarmClock.EXTRA_SKIP_UI, true)); "timer set" }
+                "whatsapp" -> { launch(c, Intent(Intent.ACTION_VIEW, Uri.parse("https://wa.me/" + a.getString("number").filter { it.isDigit() } +
+                    "?text=" + Uri.encode(a.optString("text"))))); "whatsapp opened" }
+                "back" -> if (acc?.back() == true) "ok" else "accessibility off"
+                "home" -> if (acc?.home() == true) "ok" else "accessibility off"
+                "recents" -> if (acc?.recents() == true) "ok" else "accessibility off"
+                "notifications" -> if (acc?.notifications() == true) "ok" else "accessibility off"
+                "click" -> if (acc?.clickText(a.getString("text")) == true) "clicked" else "not found"
+                "scroll" -> if (acc?.scroll(a.optString("dir") != "up") == true) "scrolled" else "cannot scroll"
+                "type" -> if (acc?.typeText(a.getString("text")) == true) "typed" else "no input focused"
+                "read_screen" -> acc?.screenText() ?: "accessibility off"
+                else -> "unknown"
+            }
+        } catch (e: SecurityException) { "permission missing" } catch (e: Exception) { "failed: ${e.message}" }
+    }
+
+    private fun openApp(c: Context, name: String): String {
+        val pm = c.packageManager
+        val l = pm.queryIntentActivities(Intent(Intent.ACTION_MAIN).addCategory(Intent.CATEGORY_LAUNCHER), 0)
+        val m = l.firstOrNull { it.loadLabel(pm).toString().equals(name, true) }
+            ?: l.firstOrNull { it.loadLabel(pm).toString().contains(name, true) } ?: return "app not found: $name"
+        launch(c, pm.getLaunchIntentForPackage(m.activityInfo.packageName)!!)
+        return "opened ${m.loadLabel(pm)}"
+    }
+
+    private fun call(c: Context, target: String, spk: Boolean): String {
+        var num = target.filter { it.isDigit() || it == '+' }
+        if (num.length < 5) {
+            val q = c.contentResolver.query(ContactsContract.CommonDataKinds.Phone.CONTENT_URI,
+                arrayOf(ContactsContract.CommonDataKinds.Phone.NUMBER),
+                "${ContactsContract.CommonDataKinds.Phone.DISPLAY_NAME} LIKE ?", arrayOf("%$target%"), null)
+            num = q?.use { if (it.moveToFirst()) it.getString(0) else "" } ?: ""
+            if (num.isEmpty()) return "contact not found"
+        }
+        launch(c, Intent(Intent.ACTION_CALL, Uri.parse("tel:" + Uri.encode(num))))
+        if (spk) android.os.Handler(c.mainLooper).postDelayed({ speaker(c, true) }, 2500)
+        return "calling $num"
+    }
+
+    private fun speaker(c: Context, on: Boolean) {
+        val am = c.getSystemService(Context.AUDIO_SERVICE) as AudioManager
+        @Suppress("DEPRECATION") am.isSpeakerphoneOn = on
+    }
+
+    private fun torch(c: Context, on: Boolean): String {
+        val cm = c.getSystemService(Context.CAMERA_SERVICE) as CameraManager
+        val id = cm.cameraIdList.firstOrNull { cm.getCameraCharacteristics(it)
+            .get(android.hardware.camera2.CameraCharacteristics.FLASH_INFO_AVAILABLE) == true } ?: return "no flash"
+        cm.setTorchMode(id, on); return if (on) "torch on" else "torch off"
+    }
+
+    private fun volume(c: Context, lvl: Int): String {
+        val am = c.getSystemService(Context.AUDIO_SERVICE) as AudioManager
+        val mx = am.getStreamMaxVolume(AudioManager.STREAM_MUSIC)
+        am.setStreamVolume(AudioManager.STREAM_MUSIC, (lvl.coerceIn(0, 100) * mx / 100), AudioManager.FLAG_SHOW_UI)
+        return "volume $lvl%"
+    }
+}
+
+=== FILE: ./app/src/main/java/com/nitin/jarvis/JarvisAccessibility.kt ===
+package com.nitin.jarvis
+
+import android.accessibilityservice.AccessibilityService
+import android.os.Bundle
+import android.view.accessibility.AccessibilityEvent
+import android.view.accessibility.AccessibilityNodeInfo
+
+class JarvisAccessibility : AccessibilityService() {
+    companion object { var inst: JarvisAccessibility? = null }
+    override fun onServiceConnected() { inst = this }
+    override fun onDestroy() { inst = null; super.onDestroy() }
+    override fun onAccessibilityEvent(e: AccessibilityEvent?) {}
+    override fun onInterrupt() {}
+
+    fun back() = performGlobalAction(GLOBAL_ACTION_BACK)
+    fun home() = performGlobalAction(GLOBAL_ACTION_HOME)
+    fun recents() = performGlobalAction(GLOBAL_ACTION_RECENTS)
+    fun notifications() = performGlobalAction(GLOBAL_ACTION_NOTIFICATIONS)
+
+    fun clickText(t: String): Boolean {
+        val r = rootInActiveWindow ?: return false
+        var n: AccessibilityNodeInfo? = r.findAccessibilityNodeInfosByText(t).firstOrNull() ?: return false
+        while (n != null && !n.isClickable) n = n.parent
+        return n?.performAction(AccessibilityNodeInfo.ACTION_CLICK) ?: false
+    }
+
+    fun scroll(down: Boolean): Boolean {
+        val r = rootInActiveWindow ?: return false
+        fun find(n: AccessibilityNodeInfo): AccessibilityNodeInfo? {
+            if (n.isScrollable) return n
+            for (i in 0 until n.childCount) n.getChild(i)?.let { c -> find(c)?.let { return it } }
+            return null
+        }
+        val s = find(r) ?: return false
+        return s.performAction(if (down) AccessibilityNodeInfo.ACTION_SCROLL_FORWARD else AccessibilityNodeInfo.ACTION_SCROLL_BACKWARD)
+    }
+
+    fun typeText(t: String): Boolean {
+        val f = rootInActiveWindow?.findFocus(AccessibilityNodeInfo.FOCUS_INPUT) ?: return false
+        val a = Bundle().apply { putCharSequence(AccessibilityNodeInfo.ACTION_ARGUMENT_SET_TEXT_CHARSEQUENCE, t) }
+        return f.performAction(AccessibilityNodeInfo.ACTION_SET_TEXT, a)
+    }
+
+    fun screenText(): String {
+        val sb = StringBuilder()
+        fun walk(n: AccessibilityNodeInfo?) {
+            if (n == null || sb.length > 1500) return
+            n.text?.let { sb.append(it).append(" | ") }
+            for (i in 0 until n.childCount) walk(n.getChild(i))
+        }
+        walk(rootInActiveWindow)
+        return sb.toString()
+    }
+}
+
+=== FILE: ./app/src/main/java/com/nitin/jarvis/JarvisService.kt ===
+package com.nitin.jarvis
+
+import android.app.*
+import android.content.Intent
+import android.os.*
+import android.speech.*
+import android.speech.tts.TextToSpeech
+import org.json.*
+import java.net.HttpURLConnection
+import java.net.URL
+import java.util.Locale
+import android.content.BroadcastReceiver
+import android.content.Context
+import android.content.IntentFilter
+import android.telephony.SmsManager
+import android.telephony.TelephonyManager
+import android.telecom.TelecomManager
+import android.media.AudioManager
+
+class JarvisService : Service(), TextToSpeech.OnInitListener {
+    private val h = Handler(Looper.getMainLooper())
+    private var sr: SpeechRecognizer? = null
+    private lateinit var tts: TextToSpeech
+    private var commandMode = false
+    private var busy = false
+    private val hist = JSONArray()
+    private var autoRunnable: Runnable? = null
+    private var autoAnswering = false
+    private var userAnswered = false
+    private var ringNum: String? = null
+
+    private fun missedMsg(): String = (getSharedPreferences("j", MODE_PRIVATE).getString("msg", "") ?: "").ifBlank {
+        "Namaste, main abhi call nahi utha sakta. Apna message ya kaam bata dijiye, main jaldi wapas call karunga." }
+
+    @Suppress("DEPRECATION")
+    private fun sendSms() {
+        val n = ringNum ?: return
+        try { val sm = SmsManager.getDefault(); sm.sendMultipartTextMessage(n, null, sm.divideMessage(missedMsg()), null, null) } catch (e: Exception) {}
+    }
+
+    private fun unanswered() {
+        autoAnswering = true
+        sendSms()
+        try {
+            (getSystemService(TELECOM_SERVICE) as TelecomManager).acceptRingingCall()
+            val am = getSystemService(AUDIO_SERVICE) as AudioManager
+            @Suppress("DEPRECATION") am.isSpeakerphoneOn = true
+            h.postDelayed({ tts.speak(missedMsg(), TextToSpeech.QUEUE_FLUSH, null, "m") }, 1200)
+            h.postDelayed({ try { (getSystemService(TELECOM_SERVICE) as TelecomManager).endCall() } catch (e: Exception) {} }, 22000)
+        } catch (e: Exception) { autoAnswering = false; autoRunnable = null }
+    }
+
+    private val callRx = object : BroadcastReceiver() {
+        override fun onReceive(c: Context, i: Intent) {
+            when (i.getStringExtra(TelephonyManager.EXTRA_STATE)) {
+                TelephonyManager.EXTRA_STATE_RINGING -> {
+                    i.getStringExtra(TelephonyManager.EXTRA_INCOMING_NUMBER)?.let { ringNum = it }
+                    if (autoRunnable == null) {
+                        userAnswered = false
+                        autoRunnable = Runnable { unanswered() }
+                        h.postDelayed(autoRunnable!!, 20000)
+                    }
+                }
+                TelephonyManager.EXTRA_STATE_OFFHOOK -> if (!autoAnswering) {
+                    autoRunnable?.let { h.removeCallbacks(it) }; autoRunnable = null; userAnswered = true
+                }
+                TelephonyManager.EXTRA_STATE_IDLE -> {
+                    if (!autoAnswering) {
+                        autoRunnable?.let { h.removeCallbacks(it) }
+                        if (autoRunnable != null && !userAnswered) sendSms()
+                    }
+                    autoRunnable = null; autoAnswering = false; ringNum = null; userAnswered = false
+                }
+            }
+        }
+    }
+
+    override fun onBind(i: Intent?): IBinder? = null
+
+    override fun onCreate() {
+        super.onCreate()
+        val ch = "jarvis"
+        (getSystemService(NOTIFICATION_SERVICE) as NotificationManager)
+            .createNotificationChannel(NotificationChannel(ch, "Sarvesh", NotificationManager.IMPORTANCE_LOW))
+        val n = Notification.Builder(this, ch).setContentTitle("Sarvesh sun raha hai").setContentText("'Hello Sarvesh' bolo")
+            .setSmallIcon(android.R.drawable.ic_btn_speak_now).build()
+        startForeground(1, n)
+        tts = TextToSpeech(this, this)
+        val f = IntentFilter(TelephonyManager.ACTION_PHONE_STATE_CHANGED)
+        if (Build.VERSION.SDK_INT >= 33) registerReceiver(callRx, f, Context.RECEIVER_EXPORTED) else registerReceiver(callRx, f)
+    }
+
+    override fun onInit(s: Int) { tts.language = Locale("hi", "IN"); listen() }
+
+    private fun say(t: String, after: () -> Unit = { listen() }) {
+        sr?.cancel()
+        tts.setOnUtteranceProgressListener(object : android.speech.tts.UtteranceProgressListener() {
+            override fun onStart(u: String?) {}
+            override fun onError(u: String?) { h.post(after) }
+            override fun onDone(u: String?) { h.post(after) }
+        })
+        tts.speak(t, TextToSpeech.QUEUE_FLUSH, null, "u")
+    }
+
+    private fun listen() {
+        if (busy) return
+        h.post {
+            sr?.destroy()
+            sr = SpeechRecognizer.createSpeechRecognizer(this)
+            sr?.setRecognitionListener(object : RecognitionListener {
+                override fun onResults(r: Bundle?) {
+                    val t = r?.getStringArrayList(SpeechRecognizer.RESULTS_RECOGNITION)?.firstOrNull() ?: ""
+                    handle(t)
+                }
+                override fun onError(e: Int) { h.postDelayed({ if (!busy) { commandMode = commandMode && e == SpeechRecognizer.ERROR_NO_MATCH; listen() } }, 600) }
+                override fun onReadyForSpeech(p: Bundle?) {}
+                override fun onBeginningOfSpeech() {}
+                override fun onRmsChanged(v: Float) {}
+                override fun onBufferReceived(b: ByteArray?) {}
+                override fun onEndOfSpeech() {}
+                override fun onPartialResults(p: Bundle?) {}
+                override fun onEvent(t: Int, p: Bundle?) {}
+            })
+            sr?.startListening(Intent(RecognizerIntent.ACTION_RECOGNIZE_SPEECH)
+                .putExtra(RecognizerIntent.EXTRA_LANGUAGE_MODEL, RecognizerIntent.LANGUAGE_MODEL_FREE_FORM)
+                .putExtra(RecognizerIntent.EXTRA_LANGUAGE, "hi-IN"))
+        }
+    }
+
+    private fun handle(text: String) {
+        if (text.isBlank()) { listen(); return }
+        if (commandMode) { commandMode = false; ask(text); return }
+        val m = Regex("(sarvesh|sarwesh|servesh|sarvesha|सर्वेश|सरवेश|jarvis|जार्विस)", RegexOption.IGNORE_CASE).find(text)
+        if (m == null) { listen(); return }
+        wakeScreen()
+        val rest = text.substring(m.range.last + 1).trim(' ', ',', '.', '!')
+        if (rest.length > 1) ask(rest) else { commandMode = true; say("Ji, boliye") }
+    }
+
+    private fun wakeScreen() {
+        val pm = getSystemService(POWER_SERVICE) as PowerManager
+        @Suppress("DEPRECATION")
+        val wl = pm.newWakeLock(PowerManager.SCREEN_BRIGHT_WAKE_LOCK or PowerManager.ACQUIRE_CAUSES_WAKEUP, "sarvesh:wake")
+        wl.acquire(10000)
+    }
+
+    private fun ask(q: String) {
+        busy = true
+        Thread {
+            val out = try { claude(q) } catch (e: Exception) { JSONObject().put("say", "Network ya API key mein dikkat hai.") }
+            h.post {
+                val results = StringBuilder()
+                out.optJSONArray("actions")?.let { a -> for (i in 0 until a.length()) {
+                    val r = Actions.run(this, a.getJSONObject(i)); results.append(r).append("; ") } }
+                val sayText = out.optString("say", "Ho gaya.")
+                hist.put(JSONObject().put("role", "user").put("content", q))
+                hist.put(JSONObject().put("role", "assistant").put("content", out.toString()))
+                busy = false
+                say(sayText)
+            }
+        }.start()
+    }
+
+    private fun claude(q: String): JSONObject {
+        val key = getSharedPreferences("j", MODE_PRIVATE).getString("key", "") ?: ""
+        val sys = """Tum SARVESH ho, Nitin ke Android phone ka assistant. User ki bhasha mein (Hinglish) chhota jawab do.
+Sirf JSON do, koi aur text nahi: {"say":"bolne wala jawab","actions":[...]}
+Action types: {"type":"open_app","name":"Facebook"}, {"type":"call","target":"naam ya number","speaker":true}, {"type":"answer_call"}, {"type":"end_call"},
+{"type":"torch","on":true}, {"type":"volume","level":0-100}, {"type":"alarm","hour":7,"minute":30}, {"type":"timer","seconds":300},
+{"type":"whatsapp","number":"91...","text":"msg"}, {"type":"back"}, {"type":"home"}, {"type":"recents"}, {"type":"notifications"},
+{"type":"click","text":"screen par dikhne wala text"}, {"type":"scroll","dir":"down"}, {"type":"type","text":"..."}.
+Sirf wahi actions do jo user ne maange. Samay: ${java.util.Date()}"""
+        val msgs = JSONArray()
+        val st = maxOf(0, hist.length() - 8)
+        for (i in st until hist.length()) msgs.put(hist.get(i))
+        msgs.put(JSONObject().put("role", "user").put("content", q))
+        val body = JSONObject().put("model", "claude-haiku-5-5").put("max_tokens", 500).put("system", sys).put("messages", msgs)
+        val c = URL("https://api.anthropic.com/v1/messages").openConnection() as HttpURLConnection
+        c.requestMethod = "POST"; c.doOutput = true; c.connectTimeout = 15000; c.readTimeout = 30000
+        c.setRequestProperty("x-api-key", key); c.setRequestProperty("anthropic-version", "2023-06-01")
+        c.setRequestProperty("content-type", "application/json")
+        c.outputStream.use { it.write(body.toString().toByteArray()) }
+        val resp = (if (c.responseCode < 300) c.inputStream else c.errorStream).bufferedReader().readText()
+        val txt = JSONObject(resp).getJSONArray("content").getJSONObject(0).getString("text")
+        val s = txt.indexOf('{'); val e = txt.lastIndexOf('}')
+        return if (s >= 0 && e > s) JSONObject(txt.substring(s, e + 1)) else JSONObject().put("say", txt)
+    }
+
+    override fun onDestroy() { try { unregisterReceiver(callRx) } catch (e: Exception) {}; sr?.destroy(); tts.shutdown(); super.onDestroy() }
+}
+
+=== FILE: ./app/src/main/java/com/nitin/jarvis/MainActivity.kt ===
+package com.nitin.jarvis
+
+import android.Manifest
+import android.app.Activity
+import android.content.Intent
+import android.net.Uri
+import android.os.Build
+import android.os.Bundle
+import android.provider.Settings
+import android.widget.*
+
+class MainActivity : Activity() {
+    override fun onCreate(b: Bundle?) {
+        super.onCreate(b)
+        val p = getSharedPreferences("j", MODE_PRIVATE)
+        val root = LinearLayout(this).apply { orientation = LinearLayout.VERTICAL; setPadding(40, 80, 40, 40) }
+        fun btn(t: String, f: () -> Unit) = Button(this).apply { text = t; setOnClickListener { f() }; root.addView(this) }
+        root.addView(TextView(this).apply { text = "SARVESH"; textSize = 26f })
+        val key = EditText(this).apply { hint = "Claude API key (sk-ant-...)"; setText(p.getString("key", "")); root.addView(this) }
+        val msg = EditText(this).apply { hint = "Missed call par caller ko jo message jaye (khali = default)"; setText(p.getString("msg", "")); root.addView(this) }
+        btn("1. Permissions do (mic, call, contacts)") {
+            val perms = mutableListOf(Manifest.permission.RECORD_AUDIO, Manifest.permission.CALL_PHONE,
+                Manifest.permission.ANSWER_PHONE_CALLS, Manifest.permission.READ_CONTACTS,
+                Manifest.permission.READ_PHONE_STATE, Manifest.permission.READ_CALL_LOG, Manifest.permission.SEND_SMS)
+            if (Build.VERSION.SDK_INT >= 33) perms.add(Manifest.permission.POST_NOTIFICATIONS)
+            requestPermissions(perms.toTypedArray(), 1)
+        }
+        btn("2. Accessibility ON karo (Sarvesh chunke ON)") { startActivity(Intent(Settings.ACTION_ACCESSIBILITY_SETTINGS)) }
+        btn("3. 'Display over other apps' allow karo") {
+            startActivity(Intent(Settings.ACTION_MANAGE_OVERLAY_PERMISSION, Uri.parse("package:$packageName")))
+        }
+        btn("4. Battery: Unrestricted karo") { startActivity(Intent(Settings.ACTION_IGNORE_BATTERY_OPTIMIZATION_SETTINGS)) }
+        btn("START SARVESH") {
+            p.edit().putString("key", key.text.toString().trim()).putString("msg", msg.text.toString().trim()).apply()
+            val i = Intent(this, JarvisService::class.java)
+            if (Build.VERSION.SDK_INT >= 26) startForegroundService(i) else startService(i)
+            Toast.makeText(this, "Sarvesh chalu. Hello Sarvesh bolo.", Toast.LENGTH_LONG).show()
+        }
+        btn("STOP SARVESH") { stopService(Intent(this, JarvisService::class.java)) }
+        setContentView(ScrollView(this).apply { addView(root) })
+    }
+}
+
+=== FILE: ./app/src/main/res/values/strings.xml ===
+<resources>
+    <string name="app_name">Sarvesh</string>
+    <string name="a11y_desc">Sarvesh ko apps kholne, tap karne aur screen padhne ki ijazat deta hai.</string>
+</resources>
+
+=== FILE: ./app/src/main/res/xml/accessibility_config.xml ===
+<?xml version="1.0" encoding="utf-8"?>
+<accessibility-service xmlns:android="http://schemas.android.com/apk/res/android"
+    android:accessibilityEventTypes="typeAllMask"
+    android:accessibilityFeedbackType="feedbackGeneric"
+    android:accessibilityFlags="flagDefault|flagRetrieveInteractiveWindows|flagReportViewIds"
+    android:canRetrieveWindowContent="true"
+    android:notificationTimeout="100"
+    android:description="@string/a11y_desc" />
+
+=== FILE: ./build.gradle.kts ===
+plugins {
+    id("com.android.application") version "8.5.2" apply false
+    id("org.jetbrains.kotlin.android") version "1.9.24" apply false
+}
+
+=== FILE: ./settings.gradle.kts ===
+pluginManagement { repositories { google(); mavenCentral(); gradlePluginPortal() } }
+dependencyResolutionManagement { repositories { google(); mavenCentral() } }
+rootProject.name = "Jarvis"
+include(":app")
+
