@@ -7,7 +7,7 @@ plugins { id("com.android.application"); id("org.jetbrains.kotlin.android") }
 android {
     namespace = "com.nitin.jarvis"
     compileSdk = 34
-    defaultConfig { applicationId = "com.nitin.jarvis"; minSdk = 26; targetSdk = 34; versionCode = 6; versionName = "1.5" }
+    defaultConfig { applicationId = "com.nitin.jarvis"; minSdk = 26; targetSdk = 34; versionCode = 7; versionName = "1.6" }
     compileOptions { sourceCompatibility = JavaVersion.VERSION_17; targetCompatibility = JavaVersion.VERSION_17 }
     kotlinOptions { jvmTarget = "17" }
 }
@@ -94,7 +94,8 @@ import java.net.URL
 object Brain {
     private val models = listOf("claude-haiku-5-5", "claude-sonnet-5-5")
 
-    fun ask(key: String, hist: JSONArray, q: String, lang: String = "hinglish", err: (String) -> Unit): JSONObject {
+    fun ask(keyRaw: String, hist: JSONArray, q: String, lang: String = "hinglish", err: (String) -> Unit): JSONObject {
+        val key = keyRaw.filter { !it.isWhitespace() }
         if (key.isBlank()) {
             err("API key khali hai. Upar box mein asli key paste karo.")
             return JSONObject().put("say", "Pehle API key daalo.")
@@ -144,7 +145,7 @@ Sirf wahi actions do jo user ne maange. Samay: ${java.util.Date()}"""
                 }
                 last = "API $code ($m): ${resp.take(160)}"
             } catch (e: Exception) {
-                last = "Network/Parse: ${e.message}"
+                last = "Network/Parse: ${(e.message ?: "").replace(key, "[KEY]")}"
                 if (e is java.io.IOException) break@outer
             }
         }
@@ -551,7 +552,7 @@ class MainActivity : Activity() {
     private fun log(s: String) { chat.text = s + "\n" + chat.text }
 
     private fun save() {
-        p.edit().putString("key", key.text.toString().trim()).putString("msg", msg.text.toString().trim())
+        p.edit().putString("key", key.text.toString().filter { !it.isWhitespace() }).putString("msg", msg.text.toString().trim())
             .putBoolean("wake", wk.isChecked).apply()
     }
 
@@ -649,7 +650,7 @@ class MainActivity : Activity() {
         }
 
         label("SARVESH", 32f, cyan)
-        label("v1.5  |  tumhara apna Jarvis", 13f, grey)
+        label("v1.6  |  tumhara apna Jarvis", 13f, grey)
         key = field("Claude API key (sk-ant-...)", p.getString("key", "") ?: "")
         btn("\uD83C\uDFA4   BOLO (dabao, phir bolo)", 0xFF00897B.toInt()) { startVoice() }.also { it.textSize = 22f; it.setPadding(0, 50, 0, 50) }
         typed = field("Yahan likho (jaise: torch on karo)", "")
