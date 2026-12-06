@@ -7,7 +7,7 @@ plugins { id("com.android.application"); id("org.jetbrains.kotlin.android") }
 android {
     namespace = "com.nitin.jarvis"
     compileSdk = 34
-    defaultConfig { applicationId = "com.nitin.jarvis"; minSdk = 26; targetSdk = 34; versionCode = 5; versionName = "1.4" }
+    defaultConfig { applicationId = "com.nitin.jarvis"; minSdk = 26; targetSdk = 34; versionCode = 6; versionName = "1.5" }
     compileOptions { sourceCompatibility = JavaVersion.VERSION_17; targetCompatibility = JavaVersion.VERSION_17 }
     kotlinOptions { jvmTarget = "17" }
 }
@@ -94,12 +94,17 @@ import java.net.URL
 object Brain {
     private val models = listOf("claude-haiku-5-5", "claude-sonnet-5-5")
 
-    fun ask(key: String, hist: JSONArray, q: String, err: (String) -> Unit): JSONObject {
+    fun ask(key: String, hist: JSONArray, q: String, lang: String = "hinglish", err: (String) -> Unit): JSONObject {
         if (key.isBlank()) {
             err("API key khali hai. Upar box mein asli key paste karo.")
             return JSONObject().put("say", "Pehle API key daalo.")
         }
-        val sys = """Tum SARVESH ho, Nitin ke Android phone ka assistant. User ki bhasha mein (Hinglish) chhota jawab do.
+        val rule = when (lang) {
+            "hi" -> "'say' hamesha shuddh Hindi mein, Devanagari lipi mein likho. Saral, chhote vaakya, aam bolchal ke shabd (jaise: \"ठीक है, टॉर्च चालू कर दी\"). Roman ya English akshar bilkul mat milao. Emoji mat lagao."
+            "en" -> "'say' simple, short English mein likho. Emoji mat lagao."
+            else -> "'say' Hinglish (Roman) mein chhota jawab likho. Emoji mat lagao."
+        }
+        val sys = """Tum SARVESH ho, Nitin ke Android phone ka assistant. Jawab bahut chhota rakho (1-2 vaakya), kyunki wo bola jayega. $rule
 Sirf JSON do, koi aur text nahi: {"say":"bolne wala jawab","actions":[...]}
 Action types: {"type":"open_app","name":"Facebook"}, {"type":"call","target":"naam ya number","speaker":true}, {"type":"answer_call"}, {"type":"end_call"},
 {"type":"torch","on":true}, {"type":"volume","level":0-100}, {"type":"alarm","hour":7,"minute":30}, {"type":"timer","seconds":300},
@@ -416,6 +421,7 @@ class JarvisService : Service(), TextToSpeech.OnInitListener {
             val r2 = tts.setLanguage(Locale("en", "IN"))
             if (r2 == TextToSpeech.LANG_MISSING_DATA || r2 == TextToSpeech.LANG_NOT_SUPPORTED) tts.setLanguage(Locale.US)
         }
+        tts.setSpeechRate(getSharedPreferences("j", MODE_PRIVATE).getFloat("rate", 0.8f))
         ttsReady = true
         if (pendingTalk || wake) { pendingTalk = false; listen() }
     }
@@ -522,6 +528,7 @@ import android.os.Bundle
 import android.provider.Settings
 import android.speech.RecognizerIntent
 import android.speech.tts.TextToSpeech
+import android.view.View
 import android.view.inputmethod.EditorInfo
 import android.widget.*
 import org.json.JSONArray
@@ -537,7 +544,10 @@ class MainActivity : Activity() {
     private lateinit var wk: CheckBox
     private lateinit var typed: EditText
     private val p by lazy { getSharedPreferences("j", MODE_PRIVATE) }
+    private val langs = listOf("hi", "hinglish", "en")
+    private val rates = listOf(0.6f, 0.8f, 1.0f, 1.25f)
 
+    private fun lang(): String = p.getString("lang", "hi") ?: "hi"
     private fun log(s: String) { chat.text = s + "\n" + chat.text }
 
     private fun save() {
@@ -545,17 +555,29 @@ class MainActivity : Activity() {
             .putBoolean("wake", wk.isChecked).apply()
     }
 
+    private fun applyTts() {
+        val t = tts ?: return
+        val want = if (lang() == "hi") Locale("hi", "IN") else Locale("en", "IN")
+        var r = t.setLanguage(want)
+        if (r == TextToSpeech.LANG_MISSING_DATA || r == TextToSpeech.LANG_NOT_SUPPORTED) {
+            runOnUiThread { log("\u26A0 Is bhasha ki voice nahi mili. Phone Settings > Text-to-speech mein Google engine chuno aur voice download karo.") }
+            r = t.setLanguage(Locale.US)
+        }
+        t.setSpeechRate(p.getFloat("rate", 0.8f))
+    }
+
     private fun speak(t: String) {
-        try { tts?.speak(t, TextToSpeech.QUEUE_FLUSH, null, "u") } catch (e: Exception) { log("\u26A0 Voice output nahi chali") }
+        try { applyTts(); tts?.speak(t, TextToSpeech.QUEUE_FLUSH, null, "u") } catch (e: Exception) { log("\u26A0 Voice output nahi chali") }
     }
 
     private fun process(q: String) {
         save()
         log("\u23F3 Soch raha hoon...")
         log("\uD83D\uDC64 Tum: $q")
+        val lg = lang()
         Thread {
             val out = try {
-                Brain.ask(p.getString("key", "") ?: "", hist, q) { e -> runOnUiThread { log("\u26A0 $e") } }
+                Brain.ask(p.getString("key", "") ?: "", hist, q, lg) { e -> runOnUiThread { log("\u26A0 $e") } }
             } catch (e: Exception) {
                 runOnUiThread { log("\u26A0 ${e.message}") }
                 JSONObject().put("say", "Kuch gadbad ho gayi.")
@@ -580,7 +602,7 @@ class MainActivity : Activity() {
         try {
             startActivityForResult(Intent(RecognizerIntent.ACTION_RECOGNIZE_SPEECH)
                 .putExtra(RecognizerIntent.EXTRA_LANGUAGE_MODEL, RecognizerIntent.LANGUAGE_MODEL_FREE_FORM)
-                .putExtra(RecognizerIntent.EXTRA_LANGUAGE, "hi-IN")
+                .putExtra(RecognizerIntent.EXTRA_LANGUAGE, if (lang() == "en") "en-IN" else "hi-IN")
                 .putExtra(RecognizerIntent.EXTRA_PROMPT, "Boliye..."), 77)
         } catch (e: Exception) { log("\u26A0 Google voice input nahi mila. Likhkar bhejo.") }
     }
@@ -611,19 +633,23 @@ class MainActivity : Activity() {
             text = t; setTextColor(white); setBackgroundColor(color); setOnClickListener { f() }
             val lp = LinearLayout.LayoutParams(-1, -2); lp.topMargin = 18; layoutParams = lp; root.addView(this)
         }
+        fun spinner(items: List<String>, sel: Int, onPick: (Int) -> Unit) = Spinner(this).apply {
+            adapter = ArrayAdapter(this@MainActivity, android.R.layout.simple_spinner_item, items).also { it.setDropDownViewResource(android.R.layout.simple_spinner_dropdown_item) }
+            setSelection(sel)
+            onItemSelectedListener = object : AdapterView.OnItemSelectedListener {
+                override fun onItemSelected(a: AdapterView<*>?, v: View?, pos: Int, id: Long) { onPick(pos) }
+                override fun onNothingSelected(a: AdapterView<*>?) {}
+            }
+            root.addView(this)
+        }
 
         tts = TextToSpeech(this) { st ->
-            if (st == TextToSpeech.SUCCESS) {
-                var r = tts?.setLanguage(Locale("hi", "IN"))
-                if (r == TextToSpeech.LANG_MISSING_DATA || r == TextToSpeech.LANG_NOT_SUPPORTED) {
-                    r = tts?.setLanguage(Locale("en", "IN"))
-                    if (r == TextToSpeech.LANG_MISSING_DATA || r == TextToSpeech.LANG_NOT_SUPPORTED) tts?.setLanguage(Locale.US)
-                }
-            } else runOnUiThread { log("\u26A0 Voice engine nahi mila, sirf likha jawab aayega") }
+            if (st == TextToSpeech.SUCCESS) runOnUiThread { applyTts() }
+            else runOnUiThread { log("\u26A0 Voice engine nahi mila, sirf likha jawab aayega") }
         }
 
         label("SARVESH", 32f, cyan)
-        label("v1.4  |  tumhara apna Jarvis", 13f, grey)
+        label("v1.5  |  tumhara apna Jarvis", 13f, grey)
         key = field("Claude API key (sk-ant-...)", p.getString("key", "") ?: "")
         btn("\uD83C\uDFA4   BOLO (dabao, phir bolo)", 0xFF00897B.toInt()) { startVoice() }.also { it.textSize = 22f; it.setPadding(0, 50, 0, 50) }
         typed = field("Yahan likho (jaise: torch on karo)", "")
@@ -634,6 +660,24 @@ class MainActivity : Activity() {
         btn("\u27A4   BHEJO (likhkar)") { sendTyped() }
         chat = label("", 15f, white).also { it.setPadding(0, 30, 0, 30) }
         log("Taiyaar. Key paste karo, phir BOLO ya likho.")
+
+        label("-- Bhasha aur awaaz --", 14f, grey)
+        label("Sarvesh kis bhasha mein bole?", 14f, white)
+        spinner(listOf("\u0939\u093F\u0902\u0926\u0940 (\u0926\u0947\u0935\u0928\u093E\u0917\u0930\u0940)", "Hinglish (Roman)", "English"), langs.indexOf(lang()).coerceAtLeast(0)) { pos ->
+            p.edit().putString("lang", langs[pos]).apply(); applyTts()
+        }
+        label("Bolne ki speed", 14f, white)
+        val curRate = p.getFloat("rate", 0.8f)
+        spinner(listOf("Bahut dheere", "Dheere (best)", "Normal", "Tez"), rates.indexOfFirst { it == curRate }.let { if (it < 0) 1 else it }) { pos ->
+            p.edit().putFloat("rate", rates[pos]).apply(); applyTts()
+        }
+        btn("\uD83D\uDD0A  Awaaz test", 0xFF37474F.toInt()) {
+            speak(when (lang()) {
+                "hi" -> "\u0928\u092E\u0938\u094D\u0924\u0947, \u092E\u0948\u0902 \u0938\u0930\u094D\u0935\u0947\u0936 \u0939\u0942\u0901\u0964 \u092C\u0924\u093E\u0907\u090F, \u0915\u094D\u092F\u093E \u0915\u0930\u0942\u0901?"
+                "en" -> "Hello, I am Sarvesh. How can I help you?"
+                else -> "Namaste, main Sarvesh hoon. Bataiye, kya karun?"
+            })
+        }
 
         label("-- Setup (sirf ek baar) --", 14f, grey)
         msg = field("Missed call par caller ko jo message jaye (khali = default)", p.getString("msg", "") ?: "")
