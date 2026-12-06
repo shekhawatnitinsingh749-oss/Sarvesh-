@@ -7,7 +7,7 @@ plugins { id("com.android.application"); id("org.jetbrains.kotlin.android") }
 android {
     namespace = "com.nitin.jarvis"
     compileSdk = 34
-    defaultConfig { applicationId = "com.nitin.jarvis"; minSdk = 26; targetSdk = 34; versionCode = 3; versionName = "1.2" }
+    defaultConfig { applicationId = "com.nitin.jarvis"; minSdk = 26; targetSdk = 34; versionCode = 4; versionName = "1.3" }
     compileOptions { sourceCompatibility = JavaVersion.VERSION_17; targetCompatibility = JavaVersion.VERSION_17 }
     kotlinOptions { jvmTarget = "17" }
 }
@@ -40,7 +40,7 @@ dependencies { implementation("androidx.core:core-ktx:1.13.1") }
     </queries>
 
     <application android:label="@string/app_name" android:theme="@android:style/Theme.Material.Light.NoActionBar">
-        <activity android:name=".MainActivity" android:exported="true">
+        <activity android:name=".MainActivity" android:exported="true" android:windowSoftInputMode="adjustResize">
             <intent-filter>
                 <action android:name="android.intent.action.MAIN"/>
                 <category android:name="android.intent.category.LAUNCHER"/>
@@ -222,6 +222,8 @@ import android.media.AudioManager
 import android.widget.Toast
 
 class JarvisService : Service(), TextToSpeech.OnInitListener {
+    companion object { var log: ((String) -> Unit)? = null }
+
     private val h = Handler(Looper.getMainLooper())
     private var sr: SpeechRecognizer? = null
     private lateinit var tts: TextToSpeech
@@ -237,7 +239,12 @@ class JarvisService : Service(), TextToSpeech.OnInitListener {
     private var ringNum: String? = null
     private val wakeRx = Regex("(sarvesh|sarwesh|servesh|sarvesha|sarvash|सर्वेश|सरवेश|सर्वेस|jarvis|जार्विस)", RegexOption.IGNORE_CASE)
 
-    private fun toast(s: String) { h.post { Toast.makeText(this, s, Toast.LENGTH_LONG).show() } }
+    private fun toast(s: String) {
+        h.post {
+            Toast.makeText(this, s, Toast.LENGTH_LONG).show()
+            log?.invoke(s)
+        }
+    }
 
     private fun missedMsg(): String = (getSharedPreferences("j", MODE_PRIVATE).getString("msg", "") ?: "").ifBlank {
         "Namaste, main abhi call nahi utha sakta. Apna message ya kaam bata dijiye, main jaldi wapas call karunga." }
@@ -292,7 +299,7 @@ class JarvisService : Service(), TextToSpeech.OnInitListener {
         val ch = "jarvis"
         (getSystemService(NOTIFICATION_SERVICE) as NotificationManager)
             .createNotificationChannel(NotificationChannel(ch, "Sarvesh", NotificationManager.IMPORTANCE_LOW))
-        val n = Notification.Builder(this, ch).setContentTitle("Sarvesh chalu hai").setContentText("App mein BOLO dabao")
+        val n = Notification.Builder(this, ch).setContentTitle("Sarvesh chalu hai").setContentText("App mein BOLO dabao ya likho")
             .setSmallIcon(android.R.drawable.ic_btn_speak_now).build()
         startForeground(1, n)
         tts = TextToSpeech(this, this)
@@ -305,6 +312,9 @@ class JarvisService : Service(), TextToSpeech.OnInitListener {
         if (i?.action == "TALK") {
             commandMode = true
             if (ttsReady) listen() else pendingTalk = true
+        } else if (i?.action == "TEXT") {
+            val q = i.getStringExtra("q") ?: ""
+            if (q.isNotBlank() && !busy) { toast("Tum: $q"); ask(q) }
         } else if (wake && ttsReady) listen()
         return START_STICKY
     }
@@ -446,6 +456,7 @@ import android.net.Uri
 import android.os.Build
 import android.os.Bundle
 import android.provider.Settings
+import android.view.inputmethod.EditorInfo
 import android.widget.*
 
 class MainActivity : Activity() {
@@ -458,13 +469,23 @@ class MainActivity : Activity() {
         val key = EditText(this).apply { hint = "Claude API key (sk-ant-...)"; setText(p.getString("key", "")); root.addView(this) }
         val msg = EditText(this).apply { hint = "Missed call par caller ko jo message jaye (khali = default)"; setText(p.getString("msg", "")); root.addView(this) }
         val wk = CheckBox(this).apply { text = "Hamesha sunna: 'Hello Sarvesh' (experimental)"; isChecked = p.getBoolean("wake", false); root.addView(this) }
+        val typed = EditText(this).apply { hint = "Yahan likho (jaise: torch on karo)"; imeOptions = EditorInfo.IME_ACTION_SEND; setSingleLine(true) }
+        val chat = TextView(this).apply { textSize = 15f; setPadding(0, 30, 0, 0) }
         fun save() { p.edit().putString("key", key.text.toString().trim()).putString("msg", msg.text.toString().trim()).putBoolean("wake", wk.isChecked).apply() }
-        fun svc(action: String?) {
+        fun svc(action: String?, q: String? = null) {
             save()
             val i = Intent(this, JarvisService::class.java)
             if (action != null) i.action = action
+            if (q != null) i.putExtra("q", q)
             if (Build.VERSION.SDK_INT >= 26) startForegroundService(i) else startService(i)
         }
+        fun sendTyped() {
+            val q = typed.text.toString().trim()
+            if (q.isNotEmpty()) { svc("TEXT", q); typed.setText("") }
+        }
+        typed.setOnEditorActionListener { _, _, _ -> sendTyped(); true }
+        JarvisService.log = { s -> runOnUiThread { chat.append("\n" + s) } }
+
         btn("1. Permissions do (mic, call, contacts)") {
             val perms = mutableListOf(Manifest.permission.RECORD_AUDIO, Manifest.permission.CALL_PHONE,
                 Manifest.permission.ANSWER_PHONE_CALLS, Manifest.permission.READ_CONTACTS,
@@ -478,11 +499,15 @@ class MainActivity : Activity() {
         }
         btn("4. Battery: Unrestricted karo") { startActivity(Intent(Settings.ACTION_IGNORE_BATTERY_OPTIMIZATION_SETTINGS)) }
         btn("START SARVESH (missed call feature chalu)") { svc(null); Toast.makeText(this, "Sarvesh chalu", Toast.LENGTH_SHORT).show() }
-        btn("\uD83C\uDFA4  BOLO (dabao, phir bolo)").also { it.textSize = 24f; it.setPadding(0, 60, 0, 60) }
-        (root.getChildAt(root.childCount - 1) as Button).setOnClickListener { svc("TALK") }
+        btn("\uD83C\uDFA4  BOLO (dabao, phir bolo)") { svc("TALK") }.also { it.textSize = 24f; it.setPadding(0, 60, 0, 60) }
+        root.addView(typed)
+        btn("\u27A4  BHEJO (likhkar)") { sendTyped() }
         btn("STOP SARVESH") { stopService(Intent(this, JarvisService::class.java)) }
+        root.addView(chat)
         setContentView(ScrollView(this).apply { addView(root) })
     }
+
+    override fun onDestroy() { JarvisService.log = null; super.onDestroy() }
 }
 
 === FILE: ./app/src/main/res/values/strings.xml ===
