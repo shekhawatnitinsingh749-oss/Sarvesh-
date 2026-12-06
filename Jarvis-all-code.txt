@@ -7,7 +7,7 @@ plugins { id("com.android.application"); id("org.jetbrains.kotlin.android") }
 android {
     namespace = "com.nitin.jarvis"
     compileSdk = 34
-    defaultConfig { applicationId = "com.nitin.jarvis"; minSdk = 26; targetSdk = 34; versionCode = 4; versionName = "1.3" }
+    defaultConfig { applicationId = "com.nitin.jarvis"; minSdk = 26; targetSdk = 34; versionCode = 5; versionName = "1.4" }
     compileOptions { sourceCompatibility = JavaVersion.VERSION_17; targetCompatibility = JavaVersion.VERSION_17 }
     kotlinOptions { jvmTarget = "17" }
 }
@@ -39,7 +39,8 @@ dependencies { implementation("androidx.core:core-ktx:1.13.1") }
         <intent><action android:name="android.speech.action.RECOGNIZE_SPEECH"/></intent>
     </queries>
 
-    <application android:label="@string/app_name" android:theme="@android:style/Theme.Material.Light.NoActionBar">
+    <application android:label="@string/app_name" android:icon="@mipmap/ic_launcher" android:roundIcon="@mipmap/ic_launcher_round"
+        android:theme="@android:style/Theme.Material.NoActionBar">
         <activity android:name=".MainActivity" android:exported="true" android:windowSoftInputMode="adjustResize">
             <intent-filter>
                 <action android:name="android.intent.action.MAIN"/>
@@ -54,6 +55,98 @@ dependencies { implementation("androidx.core:core-ktx:1.13.1") }
         </service>
     </application>
 </manifest>
+
+=== FILE: ./app/src/main/res/values/colors.xml ===
+<resources>
+    <color name="ic_bg">#0B1B2B</color>
+</resources>
+
+=== FILE: ./app/src/main/res/drawable/ic_launcher_foreground.xml ===
+<vector xmlns:android="http://schemas.android.com/apk/res/android"
+    android:width="108dp" android:height="108dp" android:viewportWidth="108" android:viewportHeight="108">
+    <path android:fillColor="#00E5FF" android:fillType="evenOdd"
+        android:pathData="M54,28A26,26 0 1,1 54,80A26,26 0 1,1 54,28ZM54,36A18,18 0 1,0 54,72A18,18 0 1,0 54,36Z"/>
+    <path android:fillColor="#FFFFFF" android:pathData="M54,46A8,8 0 1,1 54,62A8,8 0 1,1 54,46Z"/>
+</vector>
+
+=== FILE: ./app/src/main/res/mipmap-anydpi-v26/ic_launcher.xml ===
+<?xml version="1.0" encoding="utf-8"?>
+<adaptive-icon xmlns:android="http://schemas.android.com/apk/res/android">
+    <background android:drawable="@color/ic_bg"/>
+    <foreground android:drawable="@drawable/ic_launcher_foreground"/>
+</adaptive-icon>
+
+=== FILE: ./app/src/main/res/mipmap-anydpi-v26/ic_launcher_round.xml ===
+<?xml version="1.0" encoding="utf-8"?>
+<adaptive-icon xmlns:android="http://schemas.android.com/apk/res/android">
+    <background android:drawable="@color/ic_bg"/>
+    <foreground android:drawable="@drawable/ic_launcher_foreground"/>
+</adaptive-icon>
+
+=== FILE: ./app/src/main/java/com/nitin/jarvis/Brain.kt ===
+package com.nitin.jarvis
+
+import org.json.JSONArray
+import org.json.JSONObject
+import java.net.HttpURLConnection
+import java.net.URL
+
+object Brain {
+    private val models = listOf("claude-haiku-5-5", "claude-sonnet-5-5")
+
+    fun ask(key: String, hist: JSONArray, q: String, err: (String) -> Unit): JSONObject {
+        if (key.isBlank()) {
+            err("API key khali hai. Upar box mein asli key paste karo.")
+            return JSONObject().put("say", "Pehle API key daalo.")
+        }
+        val sys = """Tum SARVESH ho, Nitin ke Android phone ka assistant. User ki bhasha mein (Hinglish) chhota jawab do.
+Sirf JSON do, koi aur text nahi: {"say":"bolne wala jawab","actions":[...]}
+Action types: {"type":"open_app","name":"Facebook"}, {"type":"call","target":"naam ya number","speaker":true}, {"type":"answer_call"}, {"type":"end_call"},
+{"type":"torch","on":true}, {"type":"volume","level":0-100}, {"type":"alarm","hour":7,"minute":30}, {"type":"timer","seconds":300},
+{"type":"whatsapp","number":"91...","text":"msg"}, {"type":"back"}, {"type":"home"}, {"type":"recents"}, {"type":"notifications"},
+{"type":"click","text":"screen par dikhne wala text"}, {"type":"scroll","dir":"down"}, {"type":"type","text":"..."}.
+Sirf wahi actions do jo user ne maange. Samay: ${java.util.Date()}"""
+        val msgs = JSONArray()
+        val st = maxOf(0, hist.length() - 8)
+        for (i in st until hist.length()) msgs.put(hist.get(i))
+        msgs.put(JSONObject().put("role", "user").put("content", q))
+        var last = ""
+        outer@ for (m in models) for (bearer in listOf(false, true)) {
+            try {
+                val body = JSONObject().put("model", m).put("max_tokens", 500).put("system", sys).put("messages", msgs)
+                val c = URL("https://api.anthropic.com/v1/messages").openConnection() as HttpURLConnection
+                c.requestMethod = "POST"; c.doOutput = true; c.connectTimeout = 15000; c.readTimeout = 40000
+                if (bearer) {
+                    c.setRequestProperty("Authorization", "Bearer $key")
+                    c.setRequestProperty("anthropic-version", "2026-10-21")
+                } else {
+                    c.setRequestProperty("x-api-key", key)
+                    c.setRequestProperty("anthropic-version", "2023-06-01")
+                }
+                c.setRequestProperty("content-type", "application/json")
+                c.outputStream.use { it.write(body.toString().toByteArray()) }
+                val code = c.responseCode
+                val resp = (if (code < 300) c.inputStream else c.errorStream).bufferedReader().readText()
+                if (code < 300) {
+                    val arr = JSONObject(resp).getJSONArray("content")
+                    var txt = ""
+                    for (i in 0 until arr.length()) {
+                        val b = arr.getJSONObject(i)
+                        if (b.optString("type") == "text") { txt = b.getString("text"); break }
+                    }
+                    val s = txt.indexOf('{'); val e = txt.lastIndexOf('}')
+                    return if (s >= 0 && e > s) JSONObject(txt.substring(s, e + 1)) else JSONObject().put("say", txt)
+                }
+                last = "API $code ($m): ${resp.take(160)}"
+            } catch (e: Exception) {
+                last = "Network/Parse: ${e.message}"
+                if (e is java.io.IOException) break@outer
+            }
+        }
+        err(last)
+        return JSONObject().put("say", "API se jawab nahi mila.")
+    }
+}
 
 === FILE: ./app/src/main/java/com/nitin/jarvis/Actions.kt ===
 package com.nitin.jarvis
@@ -209,8 +302,6 @@ import android.os.*
 import android.speech.*
 import android.speech.tts.TextToSpeech
 import org.json.*
-import java.net.HttpURLConnection
-import java.net.URL
 import java.util.Locale
 import android.content.BroadcastReceiver
 import android.content.Context
@@ -299,7 +390,7 @@ class JarvisService : Service(), TextToSpeech.OnInitListener {
         val ch = "jarvis"
         (getSystemService(NOTIFICATION_SERVICE) as NotificationManager)
             .createNotificationChannel(NotificationChannel(ch, "Sarvesh", NotificationManager.IMPORTANCE_LOW))
-        val n = Notification.Builder(this, ch).setContentTitle("Sarvesh chalu hai").setContentText("App mein BOLO dabao ya likho")
+        val n = Notification.Builder(this, ch).setContentTitle("Sarvesh chalu hai").setContentText("Missed call feature active")
             .setSmallIcon(android.R.drawable.ic_btn_speak_now).build()
         startForeground(1, n)
         tts = TextToSpeech(this, this)
@@ -324,10 +415,8 @@ class JarvisService : Service(), TextToSpeech.OnInitListener {
         if (r == TextToSpeech.LANG_MISSING_DATA || r == TextToSpeech.LANG_NOT_SUPPORTED) {
             val r2 = tts.setLanguage(Locale("en", "IN"))
             if (r2 == TextToSpeech.LANG_MISSING_DATA || r2 == TextToSpeech.LANG_NOT_SUPPORTED) tts.setLanguage(Locale.US)
-            toast("Hindi voice nahi mili, English voice use hogi")
         }
         ttsReady = true
-        if (!SpeechRecognizer.isRecognitionAvailable(this)) toast("Google voice service nahi mili. Google app update karo.")
         if (pendingTalk || wake) { pendingTalk = false; listen() }
     }
 
@@ -401,7 +490,8 @@ class JarvisService : Service(), TextToSpeech.OnInitListener {
         busy = true
         toast("Soch raha hoon...")
         Thread {
-            val out = try { claude(q) } catch (e: Exception) { toast("API error: ${e.message}"); JSONObject().put("say", "Network ya API key mein dikkat hai.") }
+            val out = try { Brain.ask(getSharedPreferences("j", MODE_PRIVATE).getString("key", "") ?: "", hist, q) { toast(it) } }
+                catch (e: Exception) { toast("Error: ${e.message}"); JSONObject().put("say", "Kuch gadbad ho gayi.") }
             h.post {
                 val results = StringBuilder()
                 out.optJSONArray("actions")?.let { a -> for (i in 0 until a.length()) {
@@ -417,32 +507,6 @@ class JarvisService : Service(), TextToSpeech.OnInitListener {
         }.start()
     }
 
-    private fun claude(q: String): JSONObject {
-        val key = getSharedPreferences("j", MODE_PRIVATE).getString("key", "") ?: ""
-        val sys = """Tum SARVESH ho, Nitin ke Android phone ka assistant. User ki bhasha mein (Hinglish) chhota jawab do.
-Sirf JSON do, koi aur text nahi: {"say":"bolne wala jawab","actions":[...]}
-Action types: {"type":"open_app","name":"Facebook"}, {"type":"call","target":"naam ya number","speaker":true}, {"type":"answer_call"}, {"type":"end_call"},
-{"type":"torch","on":true}, {"type":"volume","level":0-100}, {"type":"alarm","hour":7,"minute":30}, {"type":"timer","seconds":300},
-{"type":"whatsapp","number":"91...","text":"msg"}, {"type":"back"}, {"type":"home"}, {"type":"recents"}, {"type":"notifications"},
-{"type":"click","text":"screen par dikhne wala text"}, {"type":"scroll","dir":"down"}, {"type":"type","text":"..."}.
-Sirf wahi actions do jo user ne maange. Samay: ${java.util.Date()}"""
-        val msgs = JSONArray()
-        val st = maxOf(0, hist.length() - 8)
-        for (i in st until hist.length()) msgs.put(hist.get(i))
-        msgs.put(JSONObject().put("role", "user").put("content", q))
-        val body = JSONObject().put("model", "claude-haiku-5-5").put("max_tokens", 500).put("system", sys).put("messages", msgs)
-        val c = URL("https://api.anthropic.com/v1/messages").openConnection() as HttpURLConnection
-        c.requestMethod = "POST"; c.doOutput = true; c.connectTimeout = 15000; c.readTimeout = 30000
-        c.setRequestProperty("x-api-key", key); c.setRequestProperty("anthropic-version", "2023-06-01")
-        c.setRequestProperty("content-type", "application/json")
-        c.outputStream.use { it.write(body.toString().toByteArray()) }
-        val resp = (if (c.responseCode < 300) c.inputStream else c.errorStream).bufferedReader().readText()
-        if (c.responseCode >= 300) toast("API ${c.responseCode}: ${resp.take(120)}")
-        val txt = JSONObject(resp).getJSONArray("content").getJSONObject(0).getString("text")
-        val s = txt.indexOf('{'); val e = txt.lastIndexOf('}')
-        return if (s >= 0 && e > s) JSONObject(txt.substring(s, e + 1)) else JSONObject().put("say", txt)
-    }
-
     override fun onDestroy() { try { unregisterReceiver(callRx) } catch (e: Exception) {}; sr?.destroy(); tts.shutdown(); super.onDestroy() }
 }
 
@@ -456,58 +520,151 @@ import android.net.Uri
 import android.os.Build
 import android.os.Bundle
 import android.provider.Settings
+import android.speech.RecognizerIntent
+import android.speech.tts.TextToSpeech
 import android.view.inputmethod.EditorInfo
 import android.widget.*
+import org.json.JSONArray
+import org.json.JSONObject
+import java.util.Locale
 
 class MainActivity : Activity() {
+    private var tts: TextToSpeech? = null
+    private val hist = JSONArray()
+    private lateinit var chat: TextView
+    private lateinit var key: EditText
+    private lateinit var msg: EditText
+    private lateinit var wk: CheckBox
+    private lateinit var typed: EditText
+    private val p by lazy { getSharedPreferences("j", MODE_PRIVATE) }
+
+    private fun log(s: String) { chat.text = s + "\n" + chat.text }
+
+    private fun save() {
+        p.edit().putString("key", key.text.toString().trim()).putString("msg", msg.text.toString().trim())
+            .putBoolean("wake", wk.isChecked).apply()
+    }
+
+    private fun speak(t: String) {
+        try { tts?.speak(t, TextToSpeech.QUEUE_FLUSH, null, "u") } catch (e: Exception) { log("\u26A0 Voice output nahi chali") }
+    }
+
+    private fun process(q: String) {
+        save()
+        log("\u23F3 Soch raha hoon...")
+        log("\uD83D\uDC64 Tum: $q")
+        Thread {
+            val out = try {
+                Brain.ask(p.getString("key", "") ?: "", hist, q) { e -> runOnUiThread { log("\u26A0 $e") } }
+            } catch (e: Exception) {
+                runOnUiThread { log("\u26A0 ${e.message}") }
+                JSONObject().put("say", "Kuch gadbad ho gayi.")
+            }
+            runOnUiThread {
+                try {
+                    val acts = out.optJSONArray("actions")
+                    val sb = StringBuilder()
+                    if (acts != null) for (i in 0 until acts.length()) sb.append(Actions.run(this, acts.getJSONObject(i))).append("; ")
+                    val say = out.optString("say", "Ho gaya.")
+                    if (sb.isNotEmpty()) log("\u2699 Action: $sb")
+                    log("\uD83E\uDD16 Sarvesh: $say")
+                    hist.put(JSONObject().put("role", "user").put("content", q))
+                    hist.put(JSONObject().put("role", "assistant").put("content", out.toString()))
+                    speak(say)
+                } catch (e: Exception) { log("\u26A0 ${e.message}") }
+            }
+        }.start()
+    }
+
+    private fun startVoice() {
+        try {
+            startActivityForResult(Intent(RecognizerIntent.ACTION_RECOGNIZE_SPEECH)
+                .putExtra(RecognizerIntent.EXTRA_LANGUAGE_MODEL, RecognizerIntent.LANGUAGE_MODEL_FREE_FORM)
+                .putExtra(RecognizerIntent.EXTRA_LANGUAGE, "hi-IN")
+                .putExtra(RecognizerIntent.EXTRA_PROMPT, "Boliye..."), 77)
+        } catch (e: Exception) { log("\u26A0 Google voice input nahi mila. Likhkar bhejo.") }
+    }
+
+    @Deprecated("Deprecated in Java")
+    override fun onActivityResult(requestCode: Int, resultCode: Int, data: Intent?) {
+        super.onActivityResult(requestCode, resultCode, data)
+        if (requestCode != 77) return
+        if (resultCode == RESULT_OK) {
+            val t = data?.getStringArrayListExtra(RecognizerIntent.EXTRA_RESULTS)?.firstOrNull()
+            if (!t.isNullOrBlank()) process(t) else log("\u26A0 Kuch suna nahi")
+        } else log("\u26A0 Voice cancel ya fail hui (code $resultCode)")
+    }
+
     override fun onCreate(b: Bundle?) {
         super.onCreate(b)
-        val p = getSharedPreferences("j", MODE_PRIVATE)
-        val root = LinearLayout(this).apply { orientation = LinearLayout.VERTICAL; setPadding(40, 80, 40, 40) }
-        fun btn(t: String, f: () -> Unit) = Button(this).apply { text = t; setOnClickListener { f() }; root.addView(this) }
-        root.addView(TextView(this).apply { text = "SARVESH"; textSize = 26f })
-        val key = EditText(this).apply { hint = "Claude API key (sk-ant-...)"; setText(p.getString("key", "")); root.addView(this) }
-        val msg = EditText(this).apply { hint = "Missed call par caller ko jo message jaye (khali = default)"; setText(p.getString("msg", "")); root.addView(this) }
-        val wk = CheckBox(this).apply { text = "Hamesha sunna: 'Hello Sarvesh' (experimental)"; isChecked = p.getBoolean("wake", false); root.addView(this) }
-        val typed = EditText(this).apply { hint = "Yahan likho (jaise: torch on karo)"; imeOptions = EditorInfo.IME_ACTION_SEND; setSingleLine(true) }
-        val chat = TextView(this).apply { textSize = 15f; setPadding(0, 30, 0, 0) }
-        fun save() { p.edit().putString("key", key.text.toString().trim()).putString("msg", msg.text.toString().trim()).putBoolean("wake", wk.isChecked).apply() }
-        fun svc(action: String?, q: String? = null) {
-            save()
-            val i = Intent(this, JarvisService::class.java)
-            if (action != null) i.action = action
-            if (q != null) i.putExtra("q", q)
-            if (Build.VERSION.SDK_INT >= 26) startForegroundService(i) else startService(i)
+        val bg = 0xFF0B1B2B.toInt()
+        val cyan = 0xFF00E5FF.toInt()
+        val white = 0xFFFFFFFF.toInt()
+        val grey = 0xFF8AA0B5.toInt()
+        window.statusBarColor = bg
+        val root = LinearLayout(this).apply { orientation = LinearLayout.VERTICAL; setPadding(36, 70, 36, 50); setBackgroundColor(bg) }
+        fun label(t: String, size: Float, color: Int) = TextView(this).apply { text = t; textSize = size; setTextColor(color); root.addView(this) }
+        fun field(h: String, v: String) = EditText(this).apply {
+            hint = h; setText(v); setTextColor(white); setHintTextColor(grey); root.addView(this)
         }
-        fun sendTyped() {
-            val q = typed.text.toString().trim()
-            if (q.isNotEmpty()) { svc("TEXT", q); typed.setText("") }
+        fun btn(t: String, color: Int = 0xFF1E88E5.toInt(), f: () -> Unit) = Button(this).apply {
+            text = t; setTextColor(white); setBackgroundColor(color); setOnClickListener { f() }
+            val lp = LinearLayout.LayoutParams(-1, -2); lp.topMargin = 18; layoutParams = lp; root.addView(this)
         }
-        typed.setOnEditorActionListener { _, _, _ -> sendTyped(); true }
-        JarvisService.log = { s -> runOnUiThread { chat.append("\n" + s) } }
 
-        btn("1. Permissions do (mic, call, contacts)") {
+        tts = TextToSpeech(this) { st ->
+            if (st == TextToSpeech.SUCCESS) {
+                var r = tts?.setLanguage(Locale("hi", "IN"))
+                if (r == TextToSpeech.LANG_MISSING_DATA || r == TextToSpeech.LANG_NOT_SUPPORTED) {
+                    r = tts?.setLanguage(Locale("en", "IN"))
+                    if (r == TextToSpeech.LANG_MISSING_DATA || r == TextToSpeech.LANG_NOT_SUPPORTED) tts?.setLanguage(Locale.US)
+                }
+            } else runOnUiThread { log("\u26A0 Voice engine nahi mila, sirf likha jawab aayega") }
+        }
+
+        label("SARVESH", 32f, cyan)
+        label("v1.4  |  tumhara apna Jarvis", 13f, grey)
+        key = field("Claude API key (sk-ant-...)", p.getString("key", "") ?: "")
+        btn("\uD83C\uDFA4   BOLO (dabao, phir bolo)", 0xFF00897B.toInt()) { startVoice() }.also { it.textSize = 22f; it.setPadding(0, 50, 0, 50) }
+        typed = field("Yahan likho (jaise: torch on karo)", "")
+        typed.imeOptions = EditorInfo.IME_ACTION_SEND
+        typed.setSingleLine(true)
+        fun sendTyped() { val q = typed.text.toString().trim(); if (q.isNotEmpty()) { process(q); typed.setText("") } }
+        typed.setOnEditorActionListener { _, _, _ -> sendTyped(); true }
+        btn("\u27A4   BHEJO (likhkar)") { sendTyped() }
+        chat = label("", 15f, white).also { it.setPadding(0, 30, 0, 30) }
+        log("Taiyaar. Key paste karo, phir BOLO ya likho.")
+
+        label("-- Setup (sirf ek baar) --", 14f, grey)
+        msg = field("Missed call par caller ko jo message jaye (khali = default)", p.getString("msg", "") ?: "")
+        wk = CheckBox(this).apply { text = "Hamesha sunna: Hello Sarvesh (experimental)"; setTextColor(white); isChecked = p.getBoolean("wake", false); root.addView(this) }
+        btn("1. Permissions do (mic, call, contacts, SMS)", 0xFF37474F.toInt()) {
             val perms = mutableListOf(Manifest.permission.RECORD_AUDIO, Manifest.permission.CALL_PHONE,
                 Manifest.permission.ANSWER_PHONE_CALLS, Manifest.permission.READ_CONTACTS,
                 Manifest.permission.READ_PHONE_STATE, Manifest.permission.READ_CALL_LOG, Manifest.permission.SEND_SMS)
             if (Build.VERSION.SDK_INT >= 33) perms.add(Manifest.permission.POST_NOTIFICATIONS)
             requestPermissions(perms.toTypedArray(), 1)
         }
-        btn("2. Accessibility ON karo (Sarvesh chunke ON)") { startActivity(Intent(Settings.ACTION_ACCESSIBILITY_SETTINGS)) }
-        btn("3. 'Display over other apps' allow karo") {
+        btn("2. Accessibility ON karo (Sarvesh chunke ON)", 0xFF37474F.toInt()) { startActivity(Intent(Settings.ACTION_ACCESSIBILITY_SETTINGS)) }
+        btn("3. Display over other apps allow karo", 0xFF37474F.toInt()) {
             startActivity(Intent(Settings.ACTION_MANAGE_OVERLAY_PERMISSION, Uri.parse("package:$packageName")))
         }
-        btn("4. Battery: Unrestricted karo") { startActivity(Intent(Settings.ACTION_IGNORE_BATTERY_OPTIMIZATION_SETTINGS)) }
-        btn("START SARVESH (missed call feature chalu)") { svc(null); Toast.makeText(this, "Sarvesh chalu", Toast.LENGTH_SHORT).show() }
-        btn("\uD83C\uDFA4  BOLO (dabao, phir bolo)") { svc("TALK") }.also { it.textSize = 24f; it.setPadding(0, 60, 0, 60) }
-        root.addView(typed)
-        btn("\u27A4  BHEJO (likhkar)") { sendTyped() }
-        btn("STOP SARVESH") { stopService(Intent(this, JarvisService::class.java)) }
-        root.addView(chat)
+        btn("4. Battery: Unrestricted karo", 0xFF37474F.toInt()) { startActivity(Intent(Settings.ACTION_IGNORE_BATTERY_OPTIMIZATION_SETTINGS)) }
+        btn("START (missed call feature chalu)", 0xFF37474F.toInt()) {
+            try {
+                save()
+                val i = Intent(this, JarvisService::class.java)
+                if (Build.VERSION.SDK_INT >= 26) startForegroundService(i) else startService(i)
+                log("\u2705 Missed call feature chalu")
+            } catch (e: Exception) { log("\u26A0 Service start fail: ${e.message}. Pehle Permissions button dabao.") }
+        }
+        btn("STOP", 0xFF37474F.toInt()) { stopService(Intent(this, JarvisService::class.java)); log("Service band") }
+
+        JarvisService.log = { s -> runOnUiThread { log(s) } }
         setContentView(ScrollView(this).apply { addView(root) })
     }
 
-    override fun onDestroy() { JarvisService.log = null; super.onDestroy() }
+    override fun onDestroy() { JarvisService.log = null; tts?.shutdown(); super.onDestroy() }
 }
 
 === FILE: ./app/src/main/res/values/strings.xml ===
