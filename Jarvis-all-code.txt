@@ -7,7 +7,7 @@ plugins { id("com.android.application"); id("org.jetbrains.kotlin.android") }
 android {
     namespace = "com.nitin.jarvis"
     compileSdk = 34
-    defaultConfig { applicationId = "com.nitin.jarvis"; minSdk = 26; targetSdk = 34; versionCode = 7; versionName = "1.6" }
+    defaultConfig { applicationId = "com.nitin.jarvis"; minSdk = 26; targetSdk = 34; versionCode = 8; versionName = "1.7" }
     compileOptions { sourceCompatibility = JavaVersion.VERSION_17; targetCompatibility = JavaVersion.VERSION_17 }
     kotlinOptions { jvmTarget = "17" }
 }
@@ -93,6 +93,38 @@ import java.net.URL
 
 object Brain {
     private val models = listOf("claude-haiku-5-5", "claude-sonnet-5-5")
+
+    fun check(keyRaw: String): String {
+        val key = keyRaw.filter { !it.isWhitespace() }
+        if (key.isEmpty()) return "\u26A0 Key box khali hai."
+        val sb = StringBuilder("\uD83D\uDD11 Key: ${key.take(12)}... (${key.length} akshar)")
+        val odd = key.count { !(it in 'a'..'z' || it in 'A'..'Z' || it in '0'..'9' || it == '-' || it == '_') }
+        if (odd > 0) sb.append("\n\u26A0 $odd ajeeb akshar hain, key copy galat hui hai")
+        if (!key.startsWith("sk-ant-")) sb.append("\n\u26A0 Key sk-ant- se shuru nahi hoti")
+        else if (key.startsWith("sk-ant-usr")) sb.append("\n\u2139 sk-ant-usr personal type ki key hai")
+        var anyOk = false
+        for (bearer in listOf(false, true)) {
+            try {
+                val c = URL("https://api.anthropic.com/v1/models").openConnection() as HttpURLConnection
+                c.connectTimeout = 15000; c.readTimeout = 20000
+                if (bearer) {
+                    c.setRequestProperty("Authorization", "Bearer $key")
+                    c.setRequestProperty("anthropic-version", "2026-10-21")
+                } else {
+                    c.setRequestProperty("x-api-key", key)
+                    c.setRequestProperty("anthropic-version", "2023-06-01")
+                }
+                val code = c.responseCode
+                if (code in 200..299) anyOk = true
+                sb.append("\n" + (if (bearer) "Bearer" else "x-api-key") + " tareeka: " + code)
+            } catch (e: Exception) {
+                sb.append("\nNetwork: " + (e.message ?: "").replace(key, "[KEY]"))
+                break
+            }
+        }
+        sb.append(if (anyOk) "\n\u2705 Key SAHI hai! Ab hello bhejo." else "\n\u274C Server is key ko nahi pehchanta. Nayi key banao.")
+        return sb.toString()
+    }
 
     fun ask(keyRaw: String, hist: JSONArray, q: String, lang: String = "hinglish", err: (String) -> Unit): JSONObject {
         val key = keyRaw.filter { !it.isWhitespace() }
@@ -650,8 +682,14 @@ class MainActivity : Activity() {
         }
 
         label("SARVESH", 32f, cyan)
-        label("v1.6  |  tumhara apna Jarvis", 13f, grey)
+        label("v1.7  |  tumhara apna Jarvis", 13f, grey)
         key = field("Claude API key (sk-ant-...)", p.getString("key", "") ?: "")
+        btn("\uD83D\uDD11  Key check (pehle ye dabao)", 0xFFEF6C00.toInt()) {
+            save()
+            val k = p.getString("key", "") ?: ""
+            log("\u23F3 Key check chal raha hai...")
+            Thread { val r = Brain.check(k); runOnUiThread { log(r) } }.start()
+        }
         btn("\uD83C\uDFA4   BOLO (dabao, phir bolo)", 0xFF00897B.toInt()) { startVoice() }.also { it.textSize = 22f; it.setPadding(0, 50, 0, 50) }
         typed = field("Yahan likho (jaise: torch on karo)", "")
         typed.imeOptions = EditorInfo.IME_ACTION_SEND
@@ -660,7 +698,7 @@ class MainActivity : Activity() {
         typed.setOnEditorActionListener { _, _, _ -> sendTyped(); true }
         btn("\u27A4   BHEJO (likhkar)") { sendTyped() }
         chat = label("", 15f, white).also { it.setPadding(0, 30, 0, 30) }
-        log("Taiyaar. Key paste karo, phir BOLO ya likho.")
+        log("Taiyaar. Key paste karo, Key check dabao, phir BOLO ya likho.")
 
         label("-- Bhasha aur awaaz --", 14f, grey)
         label("Sarvesh kis bhasha mein bole?", 14f, white)
