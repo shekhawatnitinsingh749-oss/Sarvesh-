@@ -7,7 +7,7 @@ plugins { id("com.android.application"); id("org.jetbrains.kotlin.android") }
 android {
     namespace = "com.nitin.jarvis"
     compileSdk = 34
-    defaultConfig { applicationId = "com.nitin.jarvis"; minSdk = 26; targetSdk = 34; versionCode = 8; versionName = "1.7" }
+    defaultConfig { applicationId = "com.nitin.jarvis"; minSdk = 26; targetSdk = 34; versionCode = 9; versionName = "1.8" }
     compileOptions { sourceCompatibility = JavaVersion.VERSION_17; targetCompatibility = JavaVersion.VERSION_17 }
     kotlinOptions { jvmTarget = "17" }
 }
@@ -83,6 +83,79 @@ dependencies { implementation("androidx.core:core-ktx:1.13.1") }
     <foreground android:drawable="@drawable/ic_launcher_foreground"/>
 </adaptive-icon>
 
+=== FILE: ./app/src/main/java/com/nitin/jarvis/Local.kt ===
+package com.nitin.jarvis
+
+import org.json.JSONArray
+import org.json.JSONObject
+
+object Local {
+    private val noise = setOf("open", "kholo", "khol", "खोलो", "खोल", "ओपन", "chalu", "चालू", "start", "launch", "chalao", "चलाओ",
+        "karo", "करो", "kar", "कर", "do", "दो", "ko", "को", "app", "ऐप", "एप", "please", "pls", "ji", "जी", "mujhe", "मुझे",
+        "call", "कॉल", "phone", "फोन", "lagao", "लगाओ", "laga", "लगा", "dial", "kardo", "करदो")
+    private val names = mapOf("फेसबुक" to "facebook", "व्हाट्सएप" to "whatsapp", "व्हाट्सऐप" to "whatsapp", "वॉट्सऐप" to "whatsapp",
+        "यूट्यूब" to "youtube", "इंस्टाग्राम" to "instagram", "गूगल" to "google", "कैमरा" to "camera", "गैलरी" to "gallery",
+        "सेटिंग" to "settings", "सेटिंग्स" to "settings", "क्रोम" to "chrome", "टेलीग्राम" to "telegram", "स्नैपचैट" to "snapchat", "मैप्स" to "maps")
+
+    fun parse(raw: String, lang: String): JSONObject? {
+        val t = raw.lowercase().trim()
+        if (t.isEmpty()) return null
+        val hi = lang == "hi"
+        fun has(vararg w: String) = w.any { t.contains(it) }
+        fun act(type: String) = JSONObject().put("type", type)
+        fun res(en: String, h: String, vararg a: JSONObject): JSONObject {
+            val arr = JSONArray(); a.forEach { arr.put(it) }
+            return JSONObject().put("say", if (hi) h else en).put("actions", arr).put("local", true)
+        }
+
+        if (has("torch", "टॉर्च", "टार्च", "flash", "फ्लैश", "tarch")) {
+            val off = has("off", "band", "बंद", "बन्द", "bujha", "बुझा")
+            return res(if (off) "Torch band kar di" else "Torch on kar di", if (off) "टॉर्च बंद कर दी" else "टॉर्च चालू कर दी", act("torch").put("on", !off))
+        }
+        if (has("volume", "वॉल्यूम", "awaaz", "आवाज")) {
+            val n = Regex("\\d{1,3}").find(t)?.value?.toIntOrNull()
+            val lvl = n ?: when {
+                has("mute", "बंद", "band") -> 0
+                has("full", "फुल", "max", "badha", "बढ़ा", "zyada", "ज्यादा") -> 100
+                has("kam", "कम", "ghata", "घटा") -> 30
+                else -> 60
+            }
+            return res("Volume $lvl percent", "वॉल्यूम $lvl प्रतिशत", act("volume").put("level", lvl.coerceIn(0, 100)))
+        }
+        if (has("timer", "टाइमर")) {
+            val n = Regex("\\d+").find(t)?.value?.toIntOrNull() ?: return null
+            val sec = if (has("second", "sec", "सेकंड")) n else if (has("ghant", "hour", "घंट")) n * 3600 else n * 60
+            return res("Timer laga diya", "टाइमर लगा दिया", act("timer").put("seconds", sec))
+        }
+        if (has("alarm", "अलार्म")) {
+            val m = Regex("(\\d{1,2})(?:[:.](\\d{2}))?").find(t) ?: return null
+            var h = m.groupValues[1].toInt()
+            val mi = m.groupValues[2].toIntOrNull() ?: 0
+            if (has("pm", "shaam", "शाम", "raat", "रात", "dopahar", "दोपहर") && h < 12) h += 12
+            return res("Alarm laga diya", "अलार्म लगा दिया", act("alarm").put("hour", h % 24).put("minute", mi))
+        }
+        if (has("call", "कॉल", "phone", "फोन", "dial")) {
+            val digits = t.filter { it.isDigit() || it == '+' }
+            val target = if (digits.length >= 5) digits else t.split(Regex("\\s+")).filter { it !in noise }.joinToString(" ").trim()
+            if (target.isBlank()) return null
+            return res("Call laga raha hoon", "कॉल लगा रहा हूँ", act("call").put("target", target).put("speaker", true))
+        }
+        if (has("notification", "नोटिफिकेशन")) return res("Notifications khol raha hoon", "नोटिफिकेशन खोल रहा हूँ", act("notifications"))
+        if (has("recent", "रिसेंट")) return res("Recent apps", "रिसेंट ऐप्स", act("recents"))
+        if (t == "home" || has("home screen", "होम")) return res("Home", "होम पर जा रहा हूँ", act("home"))
+        if (has("back", "wapas", "वापस", "peeche", "पीछे")) return res("Wapas ja raha hoon", "वापस जा रहा हूँ", act("back"))
+
+        val openW = listOf("open", "kholo", "khol", "खोलो", "खोल", "ओपन", "chalu", "चालू", "start", "launch", "chalao", "चलाओ")
+        if (openW.any { t.contains(it) }) {
+            val nm = t.split(Regex("\\s+")).filter { it !in noise }.joinToString(" ").trim()
+            if (nm.isBlank()) return null
+            val app = names[nm] ?: nm
+            return res("$app khol raha hoon", "$app खोल रहा हूँ", act("open_app").put("name", app))
+        }
+        return null
+    }
+}
+
 === FILE: ./app/src/main/java/com/nitin/jarvis/Brain.kt ===
 package com.nitin.jarvis
 
@@ -129,8 +202,8 @@ object Brain {
     fun ask(keyRaw: String, hist: JSONArray, q: String, lang: String = "hinglish", err: (String) -> Unit): JSONObject {
         val key = keyRaw.filter { !it.isWhitespace() }
         if (key.isBlank()) {
-            err("API key khali hai. Upar box mein asli key paste karo.")
-            return JSONObject().put("say", "Pehle API key daalo.")
+            err("API key khali hai. Torch, call, app kholna jaise commands bina key ke chalte hain. Baatcheet ke liye key chahiye.")
+            return JSONObject().put("say", "Is kaam ke liye API key chahiye.")
         }
         val rule = when (lang) {
             "hi" -> "'say' hamesha shuddh Hindi mein, Devanagari lipi mein likho. Saral, chhote vaakya, aam bolchal ke shabd (jaise: \"ठीक है, टॉर्च चालू कर दी\"). Roman ya English akshar bilkul mat milao. Emoji mat lagao."
@@ -529,7 +602,7 @@ class JarvisService : Service(), TextToSpeech.OnInitListener {
         busy = true
         toast("Soch raha hoon...")
         Thread {
-            val out = try { Brain.ask(getSharedPreferences("j", MODE_PRIVATE).getString("key", "") ?: "", hist, q) { toast(it) } }
+            val out = Local.parse(q, "hinglish") ?: try { Brain.ask(getSharedPreferences("j", MODE_PRIVATE).getString("key", "") ?: "", hist, q) { toast(it) } }
                 catch (e: Exception) { toast("Error: ${e.message}"); JSONObject().put("say", "Kuch gadbad ho gayi.") }
             h.post {
                 val results = StringBuilder()
@@ -538,8 +611,10 @@ class JarvisService : Service(), TextToSpeech.OnInitListener {
                 if (results.isNotEmpty()) toast("Action: $results")
                 val sayText = out.optString("say", "Ho gaya.")
                 toast("Sarvesh: $sayText")
-                hist.put(JSONObject().put("role", "user").put("content", q))
-                hist.put(JSONObject().put("role", "assistant").put("content", out.toString()))
+                if (!out.optBoolean("local")) {
+                    hist.put(JSONObject().put("role", "user").put("content", q))
+                    hist.put(JSONObject().put("role", "assistant").put("content", out.toString()))
+                }
                 busy = false
                 say(sayText)
             }
@@ -605,11 +680,11 @@ class MainActivity : Activity() {
 
     private fun process(q: String) {
         save()
-        log("\u23F3 Soch raha hoon...")
         log("\uD83D\uDC64 Tum: $q")
         val lg = lang()
         Thread {
-            val out = try {
+            val out = Local.parse(q, lg) ?: try {
+                runOnUiThread { log("\u23F3 Soch raha hoon...") }
                 Brain.ask(p.getString("key", "") ?: "", hist, q, lg) { e -> runOnUiThread { log("\u26A0 $e") } }
             } catch (e: Exception) {
                 runOnUiThread { log("\u26A0 ${e.message}") }
@@ -617,14 +692,18 @@ class MainActivity : Activity() {
             }
             runOnUiThread {
                 try {
+                    val isLocal = out.optBoolean("local")
                     val acts = out.optJSONArray("actions")
                     val sb = StringBuilder()
                     if (acts != null) for (i in 0 until acts.length()) sb.append(Actions.run(this, acts.getJSONObject(i))).append("; ")
                     val say = out.optString("say", "Ho gaya.")
+                    if (isLocal) log("\u26A1 Bina key ke phone par chala")
                     if (sb.isNotEmpty()) log("\u2699 Action: $sb")
                     log("\uD83E\uDD16 Sarvesh: $say")
-                    hist.put(JSONObject().put("role", "user").put("content", q))
-                    hist.put(JSONObject().put("role", "assistant").put("content", out.toString()))
+                    if (!isLocal) {
+                        hist.put(JSONObject().put("role", "user").put("content", q))
+                        hist.put(JSONObject().put("role", "assistant").put("content", out.toString()))
+                    }
                     speak(say)
                 } catch (e: Exception) { log("\u26A0 ${e.message}") }
             }
@@ -682,14 +761,7 @@ class MainActivity : Activity() {
         }
 
         label("SARVESH", 32f, cyan)
-        label("v1.7  |  tumhara apna Jarvis", 13f, grey)
-        key = field("Claude API key (sk-ant-...)", p.getString("key", "") ?: "")
-        btn("\uD83D\uDD11  Key check (pehle ye dabao)", 0xFFEF6C00.toInt()) {
-            save()
-            val k = p.getString("key", "") ?: ""
-            log("\u23F3 Key check chal raha hai...")
-            Thread { val r = Brain.check(k); runOnUiThread { log(r) } }.start()
-        }
+        label("v1.8  |  tumhara apna Jarvis", 13f, grey)
         btn("\uD83C\uDFA4   BOLO (dabao, phir bolo)", 0xFF00897B.toInt()) { startVoice() }.also { it.textSize = 22f; it.setPadding(0, 50, 0, 50) }
         typed = field("Yahan likho (jaise: torch on karo)", "")
         typed.imeOptions = EditorInfo.IME_ACTION_SEND
@@ -698,7 +770,16 @@ class MainActivity : Activity() {
         typed.setOnEditorActionListener { _, _, _ -> sendTyped(); true }
         btn("\u27A4   BHEJO (likhkar)") { sendTyped() }
         chat = label("", 15f, white).also { it.setPadding(0, 30, 0, 30) }
-        log("Taiyaar. Key paste karo, Key check dabao, phir BOLO ya likho.")
+        log("Taiyaar. Torch, call, app kholna jaise commands bina key ke chalte hain. Baatcheet ke liye neeche key daalo.")
+
+        label("-- Claude key (sirf baatcheet ke liye) --", 14f, grey)
+        key = field("Claude API key (sk-ant-...)", p.getString("key", "") ?: "")
+        btn("\uD83D\uDD11  Key check", 0xFFEF6C00.toInt()) {
+            save()
+            val k = p.getString("key", "") ?: ""
+            log("\u23F3 Key check chal raha hai...")
+            Thread { val r = Brain.check(k); runOnUiThread { log(r) } }.start()
+        }
 
         label("-- Bhasha aur awaaz --", 14f, grey)
         label("Sarvesh kis bhasha mein bole?", 14f, white)
