@@ -1,0 +1,109 @@
+=== FILE: ./app/build.gradle.kts ===
+plugins { id("com.android.application"); id("org.jetbrains.kotlin.android") }
+android {
+    namespace = "com.nitin.jarvis"
+    compileSdk = 34
+    defaultConfig { applicationId = "com.nitin.jarvis"; minSdk = 26; targetSdk = 34; versionCode = 11; versionName = "2.0" }
+    compileOptions { sourceCompatibility = JavaVersion.VERSION_17; targetCompatibility = JavaVersion.VERSION_17 }
+    kotlinOptions { jvmTarget = "17" }
+}
+dependencies { implementation("androidx.core:core-ktx:1.13.1") }
+
+=== FILE: ./app/src/main/java/com/nitin/jarvis/Brain.kt ===
+package com.nitin.jarvis
+
+import org.json.JSONArray
+import org.json.JSONObject
+import java.net.HttpURLConnection
+import java.net.URL
+
+object Brain {
+    // Agar 404 aaye to AI Studio mein dekho current model ka naam aur yahan badlo
+    private val models = listOf("gemini-2.5-flash", "gemini-flash-latest")
+    private const val BASE = "https://generativelanguage.googleapis.com/v1beta"
+
+    fun check(keyRaw: String): String {
+        val key = keyRaw.filter { !it.isWhitespace() }
+        if (key.isEmpty()) return "\u26A0 Key box khali hai."
+        val sb = StringBuilder("\uD83D\uDD11 Key: ${key.take(6)}... (${key.length} akshar)")
+        val odd = key.count { !(it in 'a'..'z' || it in 'A'..'Z' || it in '0'..'9' || it == '-' || it == '_' || it == '.') }
+        if (odd > 0) sb.append("\n\u26A0 $odd ajeeb akshar hain, key copy galat hui hai")
+        try {
+            val c = URL("$BASE/models").openConnection() as HttpURLConnection
+            c.connectTimeout = 15000; c.readTimeout = 20000
+            c.setRequestProperty("x-goog-api-key", key)
+            val code = c.responseCode
+            sb.append("\nGemini server: $code")
+            sb.append(if (code in 200..299) "\n\u2705 Key SAHI hai! Ab hello bhejo." else "\n\u274C Gemini is key ko nahi pehchanta. AI Studio se nayi key banao.")
+        } catch (e: Exception) {
+            sb.append("\nNetwork: " + (e.message ?: "").replace(key, "[KEY]"))
+        }
+        return sb.toString()
+    }
+
+    fun ask(keyRaw: String, hist: JSONArray, q: String, lang: String = "hinglish", err: (String) -> Unit): JSONObject {
+        val key = keyRaw.filter { !it.isWhitespace() }
+        if (key.isBlank()) {
+            err("API key khali hai. Torch, call, app kholna jaise commands bina key ke chalte hain. Baatcheet ke liye key chahiye.")
+            return JSONObject().put("say", "Is kaam ke liye API key chahiye.")
+        }
+        val rule = when (lang) {
+            "hi" -> "'say' hamesha shuddh Hindi mein, Devanagari lipi mein likho. Saral, chhote vaakya, aam bolchal ke shabd (jaise: \"ठीक है, टॉर्च चालू कर दी\"). Roman ya English akshar bilkul mat milao. Emoji mat lagao."
+            "en" -> "'say' simple, short English mein likho. Emoji mat lagao."
+            else -> "'say' Hinglish (Roman) mein chhota jawab likho. Emoji mat lagao."
+        }
+        val sys = """Tum SARVESH ho, Nitin ke Android phone ka assistant. Jawab bahut chhota rakho (1-2 vaakya), kyunki wo bola jayega. $rule
+Sirf JSON do, koi aur text nahi: {"say":"bolne wala jawab","actions":[...]}
+Action types: {"type":"open_app","name":"Facebook"}, {"type":"call","target":"naam ya number","speaker":true}, {"type":"answer_call"}, {"type":"end_call"},
+{"type":"torch","on":true}, {"type":"volume","level":0-100}, {"type":"alarm","hour":7,"minute":30}, {"type":"timer","seconds":300},
+{"type":"whatsapp","number":"91...","text":"msg"}, {"type":"back"}, {"type":"home"}, {"type":"recents"}, {"type":"notifications"},
+{"type":"click","text":"screen par dikhne wala text"}, {"type":"scroll","dir":"down"}, {"type":"type","text":"..."}.
+Sirf wahi actions do jo user ne maange. Samay: ${java.util.Date()}"""
+
+        // Purani history ko Gemini format (user/model + parts) mein badlo
+        val items = ArrayList<JSONObject>()
+        val st = maxOf(0, hist.length() - 8)
+        for (i in st until hist.length()) {
+            val h = hist.optJSONObject(i) ?: continue
+            val txt = h.optString("content")
+            if (txt.isBlank()) continue
+            val role = if (h.optString("role") == "assistant") "model" else "user"
+            items.add(JSONObject().put("role", role).put("parts", JSONArray().put(JSONObject().put("text", txt))))
+        }
+        while (items.isNotEmpty() && items[0].optString("role") == "model") items.removeAt(0)
+        items.add(JSONObject().put("role", "user").put("parts", JSONArray().put(JSONObject().put("text", q))))
+        val contents = JSONArray(); items.forEach { contents.put(it) }
+
+        var last = ""
+        for (m in models) {
+            try {
+                val body = JSONObject()
+                    .put("systemInstruction", JSONObject().put("parts", JSONArray().put(JSONObject().put("text", sys))))
+                    .put("contents", contents)
+                    .put("generationConfig", JSONObject().put("responseMimeType", "application/json").put("maxOutputTokens", 2048))
+                val c = URL("$BASE/models/$m:generateContent").openConnection() as HttpURLConnection
+                c.requestMethod = "POST"; c.doOutput = true; c.connectTimeout = 15000; c.readTimeout = 40000
+                c.setRequestProperty("x-goog-api-key", key)
+                c.setRequestProperty("content-type", "application/json")
+                c.outputStream.use { it.write(body.toString().toByteArray()) }
+                val code = c.responseCode
+                val resp = (if (code < 300) c.inputStream else c.errorStream).bufferedReader().readText()
+                if (code < 300) {
+                    val txt = JSONObject(resp).optJSONArray("candidates")?.optJSONObject(0)
+                        ?.optJSONObject("content")?.optJSONArray("parts")?.optJSONObject(0)?.optString("text") ?: ""
+                    if (txt.isBlank()) { last = "Gemini ne khali jawab diya ($m)"; continue }
+                    val s = txt.indexOf('{'); val e = txt.lastIndexOf('}')
+                    return if (s >= 0 && e > s) JSONObject(txt.substring(s, e + 1)) else JSONObject().put("say", txt)
+                }
+                last = "API $code ($m): ${resp.take(160)}".replace(key, "[KEY]")
+                if (code == 401 || code == 403) break
+            } catch (e: Exception) {
+                last = "Network/Parse: ${(e.message ?: "").replace(key, "[KEY]")}"
+                if (e is java.io.IOException) break
+            }
+        }
+        err(last)
+        return JSONObject().put("say", "API se jawab nahi mila.")
+    }
+}
+
