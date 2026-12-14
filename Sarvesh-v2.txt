@@ -3,7 +3,7 @@ plugins { id("com.android.application"); id("org.jetbrains.kotlin.android") }
 android {
     namespace = "com.nitin.jarvis"
     compileSdk = 34
-    defaultConfig { applicationId = "com.nitin.jarvis"; minSdk = 26; targetSdk = 34; versionCode = 11; versionName = "2.0" }
+    defaultConfig { applicationId = "com.nitin.jarvis"; minSdk = 26; targetSdk = 34; versionCode = 12; versionName = "2.1" }
     compileOptions { sourceCompatibility = JavaVersion.VERSION_17; targetCompatibility = JavaVersion.VERSION_17 }
     kotlinOptions { jvmTarget = "17" }
 }
@@ -18,8 +18,8 @@ import java.net.HttpURLConnection
 import java.net.URL
 
 object Brain {
-    // Agar 404 aaye to AI Studio mein dekho current model ka naam aur yahan badlo
-    private val models = listOf("gemini-2.5-flash", "gemini-flash-latest")
+    // Ek model chale nahi to agla try hota hai. Naam AI Studio mein dekh kar badal sakte ho.
+    private val models = listOf("gemini-2.5-flash", "gemini-2.5-flash-lite", "gemini-flash-latest", "gemini-flash-lite-latest")
     private const val BASE = "https://generativelanguage.googleapis.com/v1beta"
 
     fun check(keyRaw: String): String {
@@ -74,35 +74,49 @@ Sirf wahi actions do jo user ne maange. Samay: ${java.util.Date()}"""
         items.add(JSONObject().put("role", "user").put("parts", JSONArray().put(JSONObject().put("text", q))))
         val contents = JSONArray(); items.forEach { contents.put(it) }
 
-        var last = ""
+        val errs = StringBuilder()
         for (m in models) {
-            try {
-                val body = JSONObject()
-                    .put("systemInstruction", JSONObject().put("parts", JSONArray().put(JSONObject().put("text", sys))))
-                    .put("contents", contents)
-                    .put("generationConfig", JSONObject().put("responseMimeType", "application/json").put("maxOutputTokens", 2048))
-                val c = URL("$BASE/models/$m:generateContent").openConnection() as HttpURLConnection
-                c.requestMethod = "POST"; c.doOutput = true; c.connectTimeout = 15000; c.readTimeout = 40000
-                c.setRequestProperty("x-goog-api-key", key)
-                c.setRequestProperty("content-type", "application/json")
-                c.outputStream.use { it.write(body.toString().toByteArray()) }
-                val code = c.responseCode
-                val resp = (if (code < 300) c.inputStream else c.errorStream).bufferedReader().readText()
-                if (code < 300) {
-                    val txt = JSONObject(resp).optJSONArray("candidates")?.optJSONObject(0)
-                        ?.optJSONObject("content")?.optJSONArray("parts")?.optJSONObject(0)?.optString("text") ?: ""
-                    if (txt.isBlank()) { last = "Gemini ne khali jawab diya ($m)"; continue }
-                    val s = txt.indexOf('{'); val e = txt.lastIndexOf('}')
-                    return if (s >= 0 && e > s) JSONObject(txt.substring(s, e + 1)) else JSONObject().put("say", txt)
+            for (attempt in 0..1) {
+                try {
+                    val gc = JSONObject().put("responseMimeType", "application/json").put("maxOutputTokens", 2048)
+                    if (m.startsWith("gemini-2.5-flash")) gc.put("thinkingConfig", JSONObject().put("thinkingBudget", 0))
+                    val body = JSONObject()
+                        .put("systemInstruction", JSONObject().put("parts", JSONArray().put(JSONObject().put("text", sys))))
+                        .put("contents", contents)
+                        .put("generationConfig", gc)
+                    val c = URL("$BASE/models/$m:generateContent").openConnection() as HttpURLConnection
+                    c.requestMethod = "POST"; c.doOutput = true; c.connectTimeout = 10000; c.readTimeout = 20000
+                    c.setRequestProperty("x-goog-api-key", key)
+                    c.setRequestProperty("content-type", "application/json")
+                    c.outputStream.use { it.write(body.toString().toByteArray()) }
+                    val code = c.responseCode
+                    val resp = (if (code < 300) c.inputStream else c.errorStream).bufferedReader().readText()
+                    if (code < 300) {
+                        val txt = JSONObject(resp).optJSONArray("candidates")?.optJSONObject(0)
+                            ?.optJSONObject("content")?.optJSONArray("parts")?.optJSONObject(0)?.optString("text") ?: ""
+                        if (txt.isBlank()) { errs.append("$m: khali jawab; "); break }
+                        val s = txt.indexOf('{'); val e = txt.lastIndexOf('}')
+                        return if (s >= 0 && e > s) JSONObject(txt.substring(s, e + 1)) else JSONObject().put("say", txt)
+                    }
+                    errs.append("$m: $code ")
+                    if (code == 401 || code == 403) {
+                        err((errs.toString() + resp.take(120)).replace(key, "[KEY]"))
+                        return JSONObject().put("say", "API se jawab nahi mila.")
+                    }
+                    if (code == 503 || code == 429) {
+                        if (attempt == 0) { Thread.sleep(1500); continue }
+                    } else {
+                        errs.append(resp.take(80).replace("\n", " ") + " ")
+                    }
+                    errs.append("; ")
+                    break
+                } catch (e: Exception) {
+                    errs.append("$m: ${e.javaClass.simpleName}; ")
+                    break
                 }
-                last = "API $code ($m): ${resp.take(160)}".replace(key, "[KEY]")
-                if (code == 401 || code == 403) break
-            } catch (e: Exception) {
-                last = "Network/Parse: ${(e.message ?: "").replace(key, "[KEY]")}"
-                if (e is java.io.IOException) break
             }
         }
-        err(last)
+        err(errs.toString().replace(key, "[KEY]").take(300))
         return JSONObject().put("say", "API se jawab nahi mila.")
     }
 }
@@ -405,7 +419,7 @@ class MainActivity : Activity() {
         JarvisService.log = { s -> runOnUiThread { log(s) } }
         setContentView(root)
         bubble("a", "नमस्ते! मैं सर्वेश हूँ। लिखिए या नीचे माइक दबाकर बोलिए।")
-        log("Torch, call, app kholna, volume, alarm, timer bina key ke chalte hain. v2.0 (Gemini)")
+        log("Torch, call, app kholna, volume, alarm, timer bina key ke chalte hain. v2.1 (Gemini)")
     }
 
     override fun onDestroy() { JarvisService.log = null; tts?.shutdown(); super.onDestroy() }
