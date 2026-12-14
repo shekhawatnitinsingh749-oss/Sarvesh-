@@ -3,7 +3,7 @@ plugins { id("com.android.application"); id("org.jetbrains.kotlin.android") }
 android {
     namespace = "com.nitin.jarvis"
     compileSdk = 34
-    defaultConfig { applicationId = "com.nitin.jarvis"; minSdk = 26; targetSdk = 34; versionCode = 12; versionName = "2.1" }
+    defaultConfig { applicationId = "com.nitin.jarvis"; minSdk = 26; targetSdk = 34; versionCode = 13; versionName = "2.2" }
     compileOptions { sourceCompatibility = JavaVersion.VERSION_17; targetCompatibility = JavaVersion.VERSION_17 }
     kotlinOptions { jvmTarget = "17" }
 }
@@ -121,12 +121,285 @@ Sirf wahi actions do jo user ne maange. Samay: ${java.util.Date()}"""
     }
 }
 
+=== FILE: ./app/src/main/java/com/nitin/jarvis/JarvisService.kt ===
+package com.nitin.jarvis
+
+import android.app.*
+import android.content.Intent
+import android.os.*
+import android.speech.*
+import android.speech.tts.TextToSpeech
+import org.json.*
+import java.util.Locale
+import android.content.BroadcastReceiver
+import android.content.Context
+import android.content.IntentFilter
+import android.telephony.SmsManager
+import android.telephony.TelephonyManager
+import android.telecom.TelecomManager
+import android.media.AudioManager
+import android.widget.Toast
+
+class JarvisService : Service(), TextToSpeech.OnInitListener {
+    companion object {
+        var log: ((String) -> Unit)? = null
+        // 0 = khali, 1 = sun raha, 2 = soch raha, 3 = bol raha
+        var state: ((Int) -> Unit)? = null
+    }
+
+    private val h = Handler(Looper.getMainLooper())
+    private var sr: SpeechRecognizer? = null
+    private lateinit var tts: TextToSpeech
+    private var commandMode = false
+    private var busy = false
+    private var wake = false
+    private var always = false
+    private var voiceMode = false
+    private var convoUntil = 0L
+    private var ttsReady = false
+    private var pendingTalk = false
+    private val hist = JSONArray()
+    private var autoRunnable: Runnable? = null
+    private var autoAnswering = false
+    private var userAnswered = false
+    private var ringNum: String? = null
+    private val wakeRx = Regex("(sarvesh|sarwesh|servesh|sarvesha|sarvash|सर्वेश|सरवेश|सर्वेस|jarvis|जार्विस)", RegexOption.IGNORE_CASE)
+
+    private fun keepListening() = wake || always || voiceMode
+    private fun st(n: Int) { h.post { state?.invoke(n) } }
+    private fun prefs() = getSharedPreferences("j", MODE_PRIVATE)
+
+    private fun toast(s: String) {
+        h.post {
+            Toast.makeText(this, s, Toast.LENGTH_LONG).show()
+            log?.invoke(s)
+        }
+    }
+
+    private fun missedMsg(): String = (prefs().getString("msg", "") ?: "").ifBlank {
+        "Namaste, main abhi call nahi utha sakta. Apna message ya kaam bata dijiye, main jaldi wapas call karunga." }
+
+    @Suppress("DEPRECATION")
+    private fun sendSms() {
+        val n = ringNum ?: return
+        try { val sm = SmsManager.getDefault(); sm.sendMultipartTextMessage(n, null, sm.divideMessage(missedMsg()), null, null) } catch (e: Exception) {}
+    }
+
+    private fun unanswered() {
+        autoAnswering = true
+        sendSms()
+        try {
+            (getSystemService(TELECOM_SERVICE) as TelecomManager).acceptRingingCall()
+            val am = getSystemService(AUDIO_SERVICE) as AudioManager
+            @Suppress("DEPRECATION") am.isSpeakerphoneOn = true
+            h.postDelayed({ tts.speak(missedMsg(), TextToSpeech.QUEUE_FLUSH, null, "m") }, 1200)
+            h.postDelayed({ try { (getSystemService(TELECOM_SERVICE) as TelecomManager).endCall() } catch (e: Exception) {} }, 22000)
+        } catch (e: Exception) { autoAnswering = false; autoRunnable = null }
+    }
+
+    private val callRx = object : BroadcastReceiver() {
+        override fun onReceive(c: Context, i: Intent) {
+            when (i.getStringExtra(TelephonyManager.EXTRA_STATE)) {
+                TelephonyManager.EXTRA_STATE_RINGING -> {
+                    i.getStringExtra(TelephonyManager.EXTRA_INCOMING_NUMBER)?.let { ringNum = it }
+                    if (autoRunnable == null) {
+                        userAnswered = false
+                        autoRunnable = Runnable { unanswered() }
+                        h.postDelayed(autoRunnable!!, 20000)
+                    }
+                }
+                TelephonyManager.EXTRA_STATE_OFFHOOK -> if (!autoAnswering) {
+                    autoRunnable?.let { h.removeCallbacks(it) }; autoRunnable = null; userAnswered = true
+                }
+                TelephonyManager.EXTRA_STATE_IDLE -> {
+                    if (!autoAnswering) {
+                        autoRunnable?.let { h.removeCallbacks(it) }
+                        if (autoRunnable != null && !userAnswered) sendSms()
+                    }
+                    autoRunnable = null; autoAnswering = false; ringNum = null; userAnswered = false
+                }
+            }
+        }
+    }
+
+    override fun onBind(i: Intent?): IBinder? = null
+
+    override fun onCreate() {
+        super.onCreate()
+        val ch = "jarvis"
+        (getSystemService(NOTIFICATION_SERVICE) as NotificationManager)
+            .createNotificationChannel(NotificationChannel(ch, "Sarvesh", NotificationManager.IMPORTANCE_LOW))
+        val n = Notification.Builder(this, ch).setContentTitle("Sarvesh chalu hai").setContentText("Hello Sarvesh bolo")
+            .setSmallIcon(android.R.drawable.ic_btn_speak_now).build()
+        startForeground(1, n)
+        tts = TextToSpeech(this, this)
+        val f = IntentFilter(TelephonyManager.ACTION_PHONE_STATE_CHANGED)
+        if (Build.VERSION.SDK_INT >= 33) registerReceiver(callRx, f, Context.RECEIVER_EXPORTED) else registerReceiver(callRx, f)
+    }
+
+    override fun onStartCommand(i: Intent?, f: Int, id: Int): Int {
+        wake = prefs().getBoolean("wake", false)
+        always = prefs().getBoolean("always", false)
+        when (i?.action) {
+            "VOICE_ON" -> {
+                voiceMode = true; commandMode = false
+                if (ttsReady) { busy = false; listen() } else pendingTalk = true
+            }
+            "VOICE_OFF" -> {
+                voiceMode = false; pendingTalk = false
+                sr?.cancel(); st(0)
+                if (keepListening() && ttsReady) listen()
+            }
+            "TALK" -> {
+                commandMode = true
+                if (ttsReady) listen() else pendingTalk = true
+            }
+            "TEXT" -> {
+                val q = i.getStringExtra("q") ?: ""
+                if (q.isNotBlank() && !busy) { toast("Tum: $q"); ask(q) }
+            }
+            else -> if (keepListening() && ttsReady) listen()
+        }
+        return START_STICKY
+    }
+
+    override fun onInit(s: Int) {
+        val lg = prefs().getString("lang", "hi") ?: "hi"
+        val want = if (lg == "hi") Locale("hi", "IN") else Locale("en", "IN")
+        val r = tts.setLanguage(want)
+        if (r == TextToSpeech.LANG_MISSING_DATA || r == TextToSpeech.LANG_NOT_SUPPORTED) {
+            val r2 = tts.setLanguage(Locale("en", "IN"))
+            if (r2 == TextToSpeech.LANG_MISSING_DATA || r2 == TextToSpeech.LANG_NOT_SUPPORTED) tts.setLanguage(Locale.US)
+        } else {
+            val saved = prefs().getString("voice_$lg", null)
+            try { tts.voices?.firstOrNull { it.name == saved }?.let { tts.voice = it } } catch (e: Exception) {}
+        }
+        tts.setSpeechRate(prefs().getFloat("rate", 0.8f))
+        ttsReady = true
+        if (pendingTalk || keepListening()) { pendingTalk = false; listen() }
+    }
+
+    private fun say(t: String, after: () -> Unit = {
+        convoUntil = System.currentTimeMillis() + 20000
+        if (keepListening()) listen() else st(0)
+    }) {
+        sr?.cancel()
+        st(3)
+        tts.setOnUtteranceProgressListener(object : android.speech.tts.UtteranceProgressListener() {
+            override fun onStart(u: String?) {}
+            override fun onError(u: String?) { h.post(after) }
+            override fun onDone(u: String?) { h.post(after) }
+        })
+        val r = tts.speak(t, TextToSpeech.QUEUE_FLUSH, null, "u")
+        if (r != TextToSpeech.SUCCESS) toast("Voice output fail hui")
+    }
+
+    private fun listen() {
+        if (busy) return
+        h.post {
+            st(1)
+            sr?.destroy()
+            sr = SpeechRecognizer.createSpeechRecognizer(this)
+            sr?.setRecognitionListener(object : RecognitionListener {
+                override fun onResults(r: Bundle?) {
+                    val list = r?.getStringArrayList(SpeechRecognizer.RESULTS_RECOGNITION) ?: arrayListOf()
+                    val t = list.firstOrNull { wakeRx.containsMatchIn(it) } ?: list.firstOrNull() ?: ""
+                    if (t.isNotBlank()) toast("Suna: $t")
+                    handle(t)
+                }
+                override fun onError(e: Int) {
+                    if (e != 6 && e != 7) toast("Mic error $e")
+                    if (keepListening()) {
+                        val d = if (e == SpeechRecognizer.ERROR_RECOGNIZER_BUSY) 1500L else 400L
+                        h.postDelayed({ if (!busy) { commandMode = commandMode && e == 7; listen() } }, d)
+                    } else {
+                        commandMode = false
+                        st(0)
+                        if (e == 6 || e == 7) toast("Kuch suna nahi, BOLO dobara dabao")
+                    }
+                }
+                override fun onReadyForSpeech(p: Bundle?) {}
+                override fun onBeginningOfSpeech() {}
+                override fun onRmsChanged(v: Float) {}
+                override fun onBufferReceived(b: ByteArray?) {}
+                override fun onEndOfSpeech() {}
+                override fun onPartialResults(p: Bundle?) {}
+                override fun onEvent(t: Int, p: Bundle?) {}
+            })
+            val code = if (prefs().getString("lang", "hi") == "en") "en-IN" else "hi-IN"
+            sr?.startListening(Intent(RecognizerIntent.ACTION_RECOGNIZE_SPEECH)
+                .putExtra(RecognizerIntent.EXTRA_LANGUAGE_MODEL, RecognizerIntent.LANGUAGE_MODEL_FREE_FORM)
+                .putExtra(RecognizerIntent.EXTRA_LANGUAGE, code)
+                .putExtra(RecognizerIntent.EXTRA_CALLING_PACKAGE, packageName)
+                .putExtra(RecognizerIntent.EXTRA_MAX_RESULTS, 3))
+        }
+    }
+
+    private fun handle(text: String) {
+        if (text.isBlank()) { if (keepListening()) listen(); return }
+        if (commandMode) { commandMode = false; ask(text); return }
+        // Voice mode / hamesha sunna / baatcheet chal rahi ho: wake word zaroori nahi
+        if (voiceMode || always || System.currentTimeMillis() < convoUntil) {
+            val w = wakeRx.find(text)
+            val q = if (w != null && w.range.first <= 2) text.substring(w.range.last + 1).trim(' ', ',', '.', '!') else text.trim()
+            if (q.length > 1) ask(q)
+            else if (w != null) say("Ji, boliye")
+            else if (keepListening()) listen()
+            return
+        }
+        val m = wakeRx.find(text)
+        if (m == null) { if (keepListening()) listen(); return }
+        wakeScreen()
+        val rest = text.substring(m.range.last + 1).trim(' ', ',', '.', '!')
+        if (rest.length > 1) ask(rest) else { commandMode = true; say("Ji, boliye") }
+    }
+
+    private fun wakeScreen() {
+        val pm = getSystemService(POWER_SERVICE) as PowerManager
+        @Suppress("DEPRECATION")
+        val wl = pm.newWakeLock(PowerManager.SCREEN_BRIGHT_WAKE_LOCK or PowerManager.ACQUIRE_CAUSES_WAKEUP, "sarvesh:wake")
+        wl.acquire(10000)
+    }
+
+    private fun ask(q: String) {
+        busy = true
+        st(2)
+        toast("Soch raha hoon...")
+        val lg = prefs().getString("lang", "hi") ?: "hi"
+        val key = prefs().getString("key", "") ?: ""
+        Thread {
+            val out = Local.parse(q, lg) ?: try { Brain.ask(key, hist, q, lg) { toast(it) } }
+                catch (e: Exception) { toast("Error: ${e.message}"); JSONObject().put("say", "Kuch gadbad ho gayi.") }
+            h.post {
+                val results = StringBuilder()
+                val acts = out.optJSONArray("actions")
+                if (acts != null && acts.length() > 0) wakeScreen()
+                if (acts != null) for (i in 0 until acts.length()) {
+                    val r = Actions.run(this, acts.getJSONObject(i)); results.append(r).append("; ")
+                }
+                if (results.isNotEmpty()) toast("Action: $results")
+                val sayText = out.optString("say", "Ho gaya.")
+                toast("Sarvesh: $sayText")
+                if (!out.optBoolean("local")) {
+                    hist.put(JSONObject().put("role", "user").put("content", q))
+                    hist.put(JSONObject().put("role", "assistant").put("content", out.toString()))
+                }
+                busy = false
+                say(sayText)
+            }
+        }.start()
+    }
+
+    override fun onDestroy() { try { unregisterReceiver(callRx) } catch (e: Exception) {}; st(0); sr?.destroy(); tts.shutdown(); super.onDestroy() }
+}
+
 === FILE: ./app/src/main/java/com/nitin/jarvis/MainActivity.kt ===
 package com.nitin.jarvis
 
 import android.Manifest
 import android.app.Activity
 import android.content.Intent
+import android.content.pm.PackageManager
 import android.graphics.Typeface
 import android.graphics.drawable.GradientDrawable
 import android.net.Uri
@@ -138,11 +411,42 @@ import android.speech.tts.TextToSpeech
 import android.speech.tts.Voice
 import android.view.Gravity
 import android.view.View
+import android.view.WindowManager
 import android.view.inputmethod.EditorInfo
 import android.widget.*
 import org.json.JSONArray
 import org.json.JSONObject
 import java.util.Locale
+
+// ChatGPT jaisa beech ka chamakta gola: sun raha / soch raha / bol raha
+class OrbView(c: android.content.Context) : View(c) {
+    var mode = 0
+        set(v) { field = v; invalidate() }
+    private var t = 0f
+    private val paint = android.graphics.Paint(android.graphics.Paint.ANTI_ALIAS_FLAG)
+    private val anim = android.animation.ValueAnimator.ofFloat(0f, 1f).apply {
+        duration = 1600; repeatCount = android.animation.ValueAnimator.INFINITE
+        addUpdateListener { t = it.animatedValue as Float; invalidate() }
+    }
+    override fun onAttachedToWindow() { super.onAttachedToWindow(); anim.start() }
+    override fun onDetachedFromWindow() { anim.cancel(); super.onDetachedFromWindow() }
+    override fun onDraw(cv: android.graphics.Canvas) {
+        val cx = width / 2f; val cy = height / 2f
+        val base = minOf(width, height) * 0.2f
+        val color = when (mode) { 1 -> 0xFF4FC3F7.toInt(); 2 -> 0xFFFFB74D.toInt(); 3 -> 0xFF69F0AE.toInt(); else -> 0xFF9E9E9E.toInt() }
+        val amp = when (mode) { 1 -> 0.10f; 2 -> 0.05f; 3 -> 0.22f; else -> 0.03f }
+        val spd = if (mode == 2) 3f else 1f
+        val s = Math.sin(t * spd * 2 * Math.PI).toFloat()
+        val r = base * (1f + amp * s)
+        paint.style = android.graphics.Paint.Style.FILL
+        for (i in 3 downTo 1) {
+            paint.color = color; paint.alpha = 28 + (3 - i) * 10
+            cv.drawCircle(cx, cy, r * (1f + 0.28f * i), paint)
+        }
+        paint.color = color; paint.alpha = 255
+        cv.drawCircle(cx, cy, r, paint)
+    }
+}
 
 class MainActivity : Activity() {
     private var tts: TextToSpeech? = null
@@ -154,6 +458,11 @@ class MainActivity : Activity() {
     private lateinit var key: EditText
     private lateinit var msg: EditText
     private lateinit var wk: CheckBox
+    private lateinit var alw: CheckBox
+    private lateinit var orb: OrbView
+    private lateinit var cap: TextView
+    private lateinit var vo: FrameLayout
+    private var voiceUp = false
     private val p by lazy { getSharedPreferences("j", MODE_PRIVATE) }
     private val langs = listOf("hi", "hinglish", "en")
     private val rates = listOf(0.6f, 0.8f, 1.0f, 1.25f)
@@ -193,7 +502,7 @@ class MainActivity : Activity() {
 
     private fun save() {
         p.edit().putString("key", key.text.toString().filter { !it.isWhitespace() }).putString("msg", msg.text.toString().trim())
-            .putBoolean("wake", wk.isChecked).apply()
+            .putBoolean("wake", wk.isChecked).putBoolean("always", alw.isChecked).apply()
     }
 
     private fun voiceList(): List<Voice> {
@@ -293,6 +602,40 @@ class MainActivity : Activity() {
         } else log("\u26A0 Voice cancel ya fail hui (code $resultCode)")
     }
 
+    private fun startSvc(action: String) {
+        try {
+            val i = Intent(this, JarvisService::class.java).setAction(action)
+            if (Build.VERSION.SDK_INT >= 26) startForegroundService(i) else startService(i)
+        } catch (e: Exception) { log("\u26A0 Service start fail: ${e.message}") }
+    }
+
+    private fun openVoice() {
+        save()
+        if (checkSelfPermission(Manifest.permission.RECORD_AUDIO) != PackageManager.PERMISSION_GRANTED) {
+            requestPermissions(arrayOf(Manifest.permission.RECORD_AUDIO), 1)
+            log("\u26A0 Mic permission do, phir dobara dabao")
+            return
+        }
+        voiceUp = true
+        vo.visibility = View.VISIBLE
+        cap.text = "Boliye..."
+        orb.mode = 1
+        window.addFlags(WindowManager.LayoutParams.FLAG_KEEP_SCREEN_ON)
+        JarvisService.state = { s -> runOnUiThread { orb.mode = s } }
+        startSvc("VOICE_ON")
+    }
+
+    private fun closeVoice() {
+        voiceUp = false
+        vo.visibility = View.GONE
+        window.clearFlags(WindowManager.LayoutParams.FLAG_KEEP_SCREEN_ON)
+        JarvisService.state = null
+        startSvc("VOICE_OFF")
+    }
+
+    @Deprecated("Deprecated in Java")
+    override fun onBackPressed() { if (voiceUp) closeVoice() else super.onBackPressed() }
+
     override fun onCreate(b: Bundle?) {
         super.onCreate(b)
         window.statusBarColor = bgc
@@ -368,6 +711,7 @@ class MainActivity : Activity() {
         msg = sf("Message", p.getString("msg", "") ?: "")
         sl("Hello Sarvesh bolkar chalu karna (screen band hone par bhi, par phone switch off hone par nahi). Hey Google band rakho.", 13f, grey)
         wk = CheckBox(this).apply { text = "Hamesha sunna: Hello Sarvesh (experimental)"; setTextColor(white); isChecked = p.getBoolean("wake", false); sp.addView(this) }
+        alw = CheckBox(this).apply { text = "Bina 'Hello Sarvesh' bole bhi hamesha sunna (jo bologe wo command maana jayega)"; setTextColor(white); isChecked = p.getBoolean("always", false); sp.addView(this) }
         sb("1. Permissions do (mic, call, contacts, SMS)") {
             val perms = mutableListOf(Manifest.permission.RECORD_AUDIO, Manifest.permission.CALL_PHONE,
                 Manifest.permission.ANSWER_PHONE_CALLS, Manifest.permission.READ_CONTACTS,
@@ -413,15 +757,31 @@ class MainActivity : Activity() {
         fun sendTyped() { val q = input.text.toString().trim(); if (q.isNotEmpty()) { process(q); input.setText("") } }
         input.setOnEditorActionListener { _, _, _ -> sendTyped(); true }
         round("\uD83C\uDFA4", panelc, white) { startVoice() }
+        round("\uD83C\uDFA7", accent, white) { openVoice() }
         round("\u2191", white, 0xFF000000.toInt()) { sendTyped() }
         root.addView(bar, LinearLayout.LayoutParams(-1, -2))
 
-        JarvisService.log = { s -> runOnUiThread { log(s) } }
-        setContentView(root)
+        // Voice mode: poori screen par chamakta gola
+        vo = FrameLayout(this).apply { setBackgroundColor(0xFF000000.toInt()); visibility = View.GONE; isClickable = true }
+        orb = OrbView(this)
+        vo.addView(orb, FrameLayout.LayoutParams(-1, -1))
+        cap = TextView(this).apply { setTextColor(white); textSize = 16f; gravity = Gravity.CENTER; setPadding(dp(24), 0, dp(24), 0) }
+        vo.addView(cap, FrameLayout.LayoutParams(-1, -2, Gravity.BOTTOM).apply { bottomMargin = dp(130) })
+        val closeBtn = Button(this).apply {
+            text = "\u2715  Band karo"; setTextColor(white); background = rounded(panelc, 28)
+            setOnClickListener { closeVoice() }
+        }
+        vo.addView(closeBtn, FrameLayout.LayoutParams(-2, dp(52), Gravity.BOTTOM or Gravity.CENTER_HORIZONTAL).apply { bottomMargin = dp(50) })
+        val frame = FrameLayout(this)
+        frame.addView(root, FrameLayout.LayoutParams(-1, -1))
+        frame.addView(vo, FrameLayout.LayoutParams(-1, -1))
+
+        JarvisService.log = { s -> runOnUiThread { log(s); if (voiceUp) cap.text = s } }
+        setContentView(frame)
         bubble("a", "नमस्ते! मैं सर्वेश हूँ। लिखिए या नीचे माइक दबाकर बोलिए।")
-        log("Torch, call, app kholna, volume, alarm, timer bina key ke chalte hain. v2.1 (Gemini)")
+        log("Torch, call, app kholna, volume, alarm, timer bina key ke chalte hain. v2.2 (Gemini + Voice mode)")
     }
 
-    override fun onDestroy() { JarvisService.log = null; tts?.shutdown(); super.onDestroy() }
+    override fun onDestroy() { JarvisService.log = null; JarvisService.state = null; tts?.shutdown(); super.onDestroy() }
 }
 
