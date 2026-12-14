@@ -107,3 +107,307 @@ Sirf wahi actions do jo user ne maange. Samay: ${java.util.Date()}"""
     }
 }
 
+=== FILE: ./app/src/main/java/com/nitin/jarvis/MainActivity.kt ===
+package com.nitin.jarvis
+
+import android.Manifest
+import android.app.Activity
+import android.content.Intent
+import android.graphics.Typeface
+import android.graphics.drawable.GradientDrawable
+import android.net.Uri
+import android.os.Build
+import android.os.Bundle
+import android.provider.Settings
+import android.speech.RecognizerIntent
+import android.speech.tts.TextToSpeech
+import android.speech.tts.Voice
+import android.view.Gravity
+import android.view.View
+import android.view.inputmethod.EditorInfo
+import android.widget.*
+import org.json.JSONArray
+import org.json.JSONObject
+import java.util.Locale
+
+class MainActivity : Activity() {
+    private var tts: TextToSpeech? = null
+    private val hist = JSONArray()
+    private lateinit var msgBox: LinearLayout
+    private lateinit var msgScroll: ScrollView
+    private lateinit var settings: ScrollView
+    private lateinit var input: EditText
+    private lateinit var key: EditText
+    private lateinit var msg: EditText
+    private lateinit var wk: CheckBox
+    private val p by lazy { getSharedPreferences("j", MODE_PRIVATE) }
+    private val langs = listOf("hi", "hinglish", "en")
+    private val rates = listOf(0.6f, 0.8f, 1.0f, 1.25f)
+    private val bgc = 0xFF212121.toInt()
+    private val panelc = 0xFF2F2F2F.toInt()
+    private val white = 0xFFFFFFFF.toInt()
+    private val grey = 0xFFB4B4B4.toInt()
+    private val accent = 0xFF10A37F.toInt()
+
+    private fun dp(v: Int) = (v * resources.displayMetrics.density).toInt()
+    private fun rounded(c: Int, r: Int = 22) = GradientDrawable().apply { setColor(c); cornerRadius = dp(r).toFloat() }
+    private fun lang(): String = p.getString("lang", "hi") ?: "hi"
+    private fun scrollDown() { msgScroll.post { msgScroll.fullScroll(View.FOCUS_DOWN) } }
+
+    private fun bubble(role: String, text: String): TextView {
+        val tv = TextView(this).apply {
+            this.text = text
+            setTextColor(if (role == "s") 0xFF9A9A9A.toInt() else white)
+            textSize = if (role == "s") 12f else 16f
+            setLineSpacing(0f, 1.15f)
+        }
+        val lp = LinearLayout.LayoutParams(-2, -2)
+        lp.setMargins(dp(12), dp(5), dp(12), dp(5))
+        val w = resources.displayMetrics.widthPixels
+        when (role) {
+            "u" -> { tv.background = rounded(panelc, 20); tv.setPadding(dp(14), dp(10), dp(14), dp(10)); lp.gravity = Gravity.END; tv.maxWidth = (w * 0.8).toInt() }
+            "a" -> { tv.setPadding(dp(4), dp(4), dp(4), dp(4)); lp.gravity = Gravity.START; tv.maxWidth = (w * 0.92).toInt() }
+            else -> { tv.gravity = Gravity.CENTER; lp.gravity = Gravity.CENTER_HORIZONTAL; tv.maxWidth = (w * 0.9).toInt() }
+        }
+        tv.layoutParams = lp
+        msgBox.addView(tv)
+        scrollDown()
+        return tv
+    }
+
+    private fun log(s: String) { bubble("s", s) }
+
+    private fun save() {
+        p.edit().putString("key", key.text.toString().filter { !it.isWhitespace() }).putString("msg", msg.text.toString().trim())
+            .putBoolean("wake", wk.isChecked).apply()
+    }
+
+    private fun voiceList(): List<Voice> {
+        val want = if (lang() == "hi") "hi" else "en"
+        return try {
+            (tts?.voices ?: emptySet<Voice>()).filter { it.locale.language == want }
+                .sortedWith(compareByDescending<Voice> { it.quality }.thenBy { it.name })
+        } catch (e: Exception) { emptyList() }
+    }
+
+    private fun applyTts() {
+        val t = tts ?: return
+        val want = if (lang() == "hi") Locale("hi", "IN") else Locale("en", "IN")
+        val r = t.setLanguage(want)
+        if (r == TextToSpeech.LANG_MISSING_DATA || r == TextToSpeech.LANG_NOT_SUPPORTED) {
+            runOnUiThread { log("\u26A0 Is bhasha ki voice nahi mili. Phone Settings > Text-to-speech mein Google engine chuno aur voice download karo.") }
+            t.setLanguage(Locale.US)
+        } else {
+            val vs = voiceList()
+            val saved = p.getString("voice_" + lang(), null)
+            val v = vs.firstOrNull { it.name == saved } ?: vs.firstOrNull()
+            if (v != null) try { t.voice = v } catch (e: Exception) {}
+        }
+        t.setSpeechRate(p.getFloat("rate", 0.8f))
+        t.setPitch(1.0f)
+    }
+
+    private fun sample(): String = when (lang()) {
+        "hi" -> "नमस्ते, मैं सर्वेश हूँ। बताइए, क्या करूँ?"
+        "en" -> "Hello, I am Sarvesh. How can I help you?"
+        else -> "Namaste, main Sarvesh hoon. Bataiye, kya karun?"
+    }
+
+    private fun speak(t: String) {
+        try { applyTts(); tts?.speak(t, TextToSpeech.QUEUE_FLUSH, null, "u") } catch (e: Exception) { log("\u26A0 Voice output nahi chali") }
+    }
+
+    private fun nextVoice() {
+        val vs = voiceList()
+        if (vs.isEmpty()) { log("\u26A0 Is bhasha ki koi voice nahi mili. Phone Settings > Text-to-speech se voice download karo."); return }
+        val cur = p.getString("voice_" + lang(), null)
+        val idx = vs.indexOfFirst { it.name == cur }
+        val ni = ((if (idx < 0) 0 else idx) + 1) % vs.size
+        p.edit().putString("voice_" + lang(), vs[ni].name).apply()
+        log("\uD83C\uDF99 Awaaz " + (ni + 1) + " / " + vs.size + ": " + vs[ni].name)
+        speak(sample())
+    }
+
+    private fun process(q: String) {
+        save()
+        bubble("u", q)
+        val th = bubble("a", "\u2026")
+        val lg = lang()
+        Thread {
+            val out = Local.parse(q, lg) ?: try {
+                Brain.ask(p.getString("key", "") ?: "", hist, q, lg) { e -> runOnUiThread { log("\u26A0 $e") } }
+            } catch (e: Exception) {
+                runOnUiThread { log("\u26A0 ${e.message}") }
+                JSONObject().put("say", "Kuch gadbad ho gayi.")
+            }
+            runOnUiThread {
+                try {
+                    msgBox.removeView(th)
+                    val isLocal = out.optBoolean("local")
+                    val acts = out.optJSONArray("actions")
+                    val sb = StringBuilder()
+                    if (acts != null) for (i in 0 until acts.length()) sb.append(Actions.run(this, acts.getJSONObject(i))).append("; ")
+                    val say = out.optString("say", "Ho gaya.")
+                    if (sb.isNotEmpty()) log("\u2699 " + sb)
+                    bubble("a", say)
+                    if (!isLocal) {
+                        hist.put(JSONObject().put("role", "user").put("content", q))
+                        hist.put(JSONObject().put("role", "assistant").put("content", out.toString()))
+                    }
+                    speak(say)
+                } catch (e: Exception) { log("\u26A0 ${e.message}") }
+            }
+        }.start()
+    }
+
+    private fun startVoice() {
+        try {
+            startActivityForResult(Intent(RecognizerIntent.ACTION_RECOGNIZE_SPEECH)
+                .putExtra(RecognizerIntent.EXTRA_LANGUAGE_MODEL, RecognizerIntent.LANGUAGE_MODEL_FREE_FORM)
+                .putExtra(RecognizerIntent.EXTRA_LANGUAGE, if (lang() == "en") "en-IN" else "hi-IN")
+                .putExtra(RecognizerIntent.EXTRA_PROMPT, "Boliye..."), 77)
+        } catch (e: Exception) { log("\u26A0 Google voice input nahi mila. Likhkar bhejo.") }
+    }
+
+    @Deprecated("Deprecated in Java")
+    override fun onActivityResult(requestCode: Int, resultCode: Int, data: Intent?) {
+        super.onActivityResult(requestCode, resultCode, data)
+        if (requestCode != 77) return
+        if (resultCode == RESULT_OK) {
+            val t = data?.getStringArrayListExtra(RecognizerIntent.EXTRA_RESULTS)?.firstOrNull()
+            if (!t.isNullOrBlank()) process(t) else log("\u26A0 Kuch suna nahi")
+        } else log("\u26A0 Voice cancel ya fail hui (code $resultCode)")
+    }
+
+    override fun onCreate(b: Bundle?) {
+        super.onCreate(b)
+        window.statusBarColor = bgc
+        window.navigationBarColor = bgc
+        val root = LinearLayout(this).apply { orientation = LinearLayout.VERTICAL; setBackgroundColor(bgc) }
+
+        // top bar
+        val top = LinearLayout(this).apply { orientation = LinearLayout.HORIZONTAL; gravity = Gravity.CENTER_VERTICAL; setPadding(dp(18), dp(12), dp(6), dp(8)) }
+        val title = TextView(this).apply { text = "Sarvesh"; textSize = 20f; setTextColor(white); typeface = Typeface.DEFAULT_BOLD }
+        top.addView(title, LinearLayout.LayoutParams(0, -2, 1f))
+        val gear = TextView(this).apply { text = "\u2699"; textSize = 26f; setTextColor(white); setPadding(dp(14), dp(2), dp(14), dp(2)) }
+        top.addView(gear)
+        root.addView(top, LinearLayout.LayoutParams(-1, -2))
+
+        // chat area
+        msgBox = LinearLayout(this).apply { orientation = LinearLayout.VERTICAL; setPadding(0, dp(6), 0, dp(16)) }
+        msgScroll = ScrollView(this).apply { addView(msgBox) }
+        root.addView(msgScroll, LinearLayout.LayoutParams(-1, 0, 1f))
+
+        // settings area
+        val sp = LinearLayout(this).apply { orientation = LinearLayout.VERTICAL; setPadding(dp(18), dp(8), dp(18), dp(30)) }
+        settings = ScrollView(this).apply { addView(sp); visibility = View.GONE }
+        root.addView(settings, LinearLayout.LayoutParams(-1, 0, 1f))
+
+        fun sl(t: String, size: Float = 14f, color: Int = white) = TextView(this).apply {
+            text = t; textSize = size; setTextColor(color); setPadding(0, dp(12), 0, dp(2)); sp.addView(this)
+        }
+        fun sf(h: String, v: String) = EditText(this).apply {
+            hint = h; setText(v); setTextColor(white); setHintTextColor(grey); sp.addView(this)
+        }
+        fun sb(t: String, color: Int = panelc, f: () -> Unit) = Button(this).apply {
+            text = t; setTextColor(white); background = rounded(color, 14); setOnClickListener { f() }
+            val lp = LinearLayout.LayoutParams(-1, -2); lp.topMargin = dp(8); layoutParams = lp; sp.addView(this)
+        }
+        fun ss(items: List<String>, sel: Int, onPick: (Int) -> Unit) = Spinner(this).apply {
+            adapter = ArrayAdapter(this@MainActivity, android.R.layout.simple_spinner_item, items).also { it.setDropDownViewResource(android.R.layout.simple_spinner_dropdown_item) }
+            setSelection(sel)
+            onItemSelectedListener = object : AdapterView.OnItemSelectedListener {
+                override fun onItemSelected(a: AdapterView<*>?, v: View?, pos: Int, id: Long) { onPick(pos) }
+                override fun onNothingSelected(a: AdapterView<*>?) {}
+            }
+            sp.addView(this)
+        }
+
+        tts = TextToSpeech(this) { st ->
+            if (st == TextToSpeech.SUCCESS) runOnUiThread { applyTts() }
+            else runOnUiThread { log("\u26A0 Voice engine nahi mila, sirf likha jawab aayega") }
+        }
+
+        sl("Settings", 22f)
+        sl("Gemini API key (sirf baatcheet ke liye, torch/call/apps ke liye zaroori nahi)", 13f, grey)
+        key = sf("AIza... ya AQ...", p.getString("key", "") ?: "")
+        sb("\uD83D\uDD11  Key check", 0xFFEF6C00.toInt()) {
+            save()
+            val k = p.getString("key", "") ?: ""
+            settings.visibility = View.GONE; msgScroll.visibility = View.VISIBLE
+            log("\u23F3 Key check chal raha hai...")
+            Thread { val r = Brain.check(k); runOnUiThread { log(r) } }.start()
+        }
+        sl("Sarvesh kis bhasha mein bole?")
+        ss(listOf("हिंदी (देवनागरी)", "Hinglish (Roman)", "English"), langs.indexOf(lang()).coerceAtLeast(0)) { pos ->
+            p.edit().putString("lang", langs[pos]).apply(); applyTts()
+        }
+        sl("Bolne ki speed")
+        val curRate = p.getFloat("rate", 0.8f)
+        ss(listOf("Bahut dheere", "Dheere (best)", "Normal", "Tez"), rates.indexOfFirst { it == curRate }.let { if (it < 0) 1 else it }) { pos ->
+            p.edit().putFloat("rate", rates[pos]).apply(); applyTts()
+        }
+        sb("\uD83C\uDF99  Awaaz badlo (dabate jao, har baar nayi voice)") { settings.visibility = View.GONE; msgScroll.visibility = View.VISIBLE; nextVoice() }
+        sb("\uD83D\uDD0A  Awaaz test") { settings.visibility = View.GONE; msgScroll.visibility = View.VISIBLE; speak(sample()) }
+
+        sl("Missed call par caller ko jo message jaye (khali = default)", 13f, grey)
+        msg = sf("Message", p.getString("msg", "") ?: "")
+        sl("Hello Sarvesh bolkar chalu karna (screen band hone par bhi, par phone switch off hone par nahi). Hey Google band rakho.", 13f, grey)
+        wk = CheckBox(this).apply { text = "Hamesha sunna: Hello Sarvesh (experimental)"; setTextColor(white); isChecked = p.getBoolean("wake", false); sp.addView(this) }
+        sb("1. Permissions do (mic, call, contacts, SMS)") {
+            val perms = mutableListOf(Manifest.permission.RECORD_AUDIO, Manifest.permission.CALL_PHONE,
+                Manifest.permission.ANSWER_PHONE_CALLS, Manifest.permission.READ_CONTACTS,
+                Manifest.permission.READ_PHONE_STATE, Manifest.permission.READ_CALL_LOG, Manifest.permission.SEND_SMS)
+            if (Build.VERSION.SDK_INT >= 33) perms.add(Manifest.permission.POST_NOTIFICATIONS)
+            requestPermissions(perms.toTypedArray(), 1)
+        }
+        sb("2. Accessibility ON karo (Sarvesh chunke ON)") { startActivity(Intent(Settings.ACTION_ACCESSIBILITY_SETTINGS)) }
+        sb("3. Display over other apps allow karo") {
+            startActivity(Intent(Settings.ACTION_MANAGE_OVERLAY_PERMISSION, Uri.parse("package:$packageName")))
+        }
+        sb("4. Battery: Unrestricted karo") { startActivity(Intent(Settings.ACTION_IGNORE_BATTERY_OPTIMIZATION_SETTINGS)) }
+        sb("START: Hello Sarvesh + missed call feature", accent) {
+            try {
+                save()
+                val i = Intent(this, JarvisService::class.java)
+                if (Build.VERSION.SDK_INT >= 26) startForegroundService(i) else startService(i)
+                settings.visibility = View.GONE; msgScroll.visibility = View.VISIBLE
+                log("\u2705 Sarvesh background mein chalu hai")
+            } catch (e: Exception) { log("\u26A0 Service start fail: ${e.message}. Pehle Permissions button dabao.") }
+        }
+        sb("STOP") { stopService(Intent(this, JarvisService::class.java)); settings.visibility = View.GONE; msgScroll.visibility = View.VISIBLE; log("Service band") }
+
+        gear.setOnClickListener {
+            val show = settings.visibility != View.VISIBLE
+            settings.visibility = if (show) View.VISIBLE else View.GONE
+            msgScroll.visibility = if (show) View.GONE else View.VISIBLE
+        }
+
+        // bottom input bar
+        val bar = LinearLayout(this).apply { orientation = LinearLayout.HORIZONTAL; gravity = Gravity.CENTER_VERTICAL; setPadding(dp(10), dp(6), dp(10), dp(12)) }
+        input = EditText(this).apply {
+            hint = "Sarvesh se kuch bhi kaho..."; setHintTextColor(grey); setTextColor(white)
+            background = rounded(panelc, 26); setPadding(dp(18), dp(12), dp(18), dp(12))
+            setSingleLine(true); imeOptions = EditorInfo.IME_ACTION_SEND
+        }
+        bar.addView(input, LinearLayout.LayoutParams(0, -2, 1f))
+        fun round(label: String, color: Int, tc: Int, f: () -> Unit) = Button(this).apply {
+            text = label; setTextColor(tc); background = rounded(color, 24); setPadding(0, 0, 0, 0); textSize = 20f
+            setOnClickListener { f() }
+            val lp = LinearLayout.LayoutParams(dp(48), dp(48)); lp.leftMargin = dp(8); layoutParams = lp; bar.addView(this)
+        }
+        fun sendTyped() { val q = input.text.toString().trim(); if (q.isNotEmpty()) { process(q); input.setText("") } }
+        input.setOnEditorActionListener { _, _, _ -> sendTyped(); true }
+        round("\uD83C\uDFA4", panelc, white) { startVoice() }
+        round("\u2191", white, 0xFF000000.toInt()) { sendTyped() }
+        root.addView(bar, LinearLayout.LayoutParams(-1, -2))
+
+        JarvisService.log = { s -> runOnUiThread { log(s) } }
+        setContentView(root)
+        bubble("a", "नमस्ते! मैं सर्वेश हूँ। लिखिए या नीचे माइक दबाकर बोलिए।")
+        log("Torch, call, app kholna, volume, alarm, timer bina key ke chalte hain. v2.0 (Gemini)")
+    }
+
+    override fun onDestroy() { JarvisService.log = null; tts?.shutdown(); super.onDestroy() }
+}
+
