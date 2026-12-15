@@ -2,6 +2,8 @@ name: Build APK
 on:
   push:
   workflow_dispatch:
+permissions:
+  contents: write
 jobs:
   build:
     runs-on: ubuntu-latest
@@ -18,7 +20,7 @@ jobs:
         run: |
           python3 - <<'PY'
           import re, os
-          t = open('Jarvis-all-code.txt', encoding='utf-8').read()+ open('Sarvesh-v2.txt', encoding='utf-8').read()+ (open('patch.txt', encoding='utf-8').read() if os.path.exists('patch.txt') else '')
+          t = open('Jarvis-all-code.txt', encoding='utf-8').read() + open('Sarvesh-v2.txt', encoding='utf-8').read() + (open('patch.txt', encoding='utf-8').read() if os.path.exists('patch.txt') else '')
           parts = re.split(r'^=== FILE: (.+?) ===\n', t, flags=re.M)
           for i in range(1, len(parts), 2):
               p = 'proj/' + parts[i][2:]
@@ -32,4 +34,9 @@ jobs:
         with:
           name: Sarvesh-APK
           path: proj/app/build/outputs/apk/debug/*.apk
+      - uses: softprops/action-gh-release@v2
+        with:
+          tag_name: v${{ github.run_number }}
+          name: Sarvesh v${{ github.run_number }}
+          files: proj/app/build/outputs/apk/debug/*.apk
           
