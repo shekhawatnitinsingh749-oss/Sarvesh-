@@ -1,0 +1,853 @@
+=== FILE: ./app/build.gradle.kts ===
+plugins { id("com.android.application"); id("org.jetbrains.kotlin.android") }
+android {
+    namespace = "com.nitin.jarvis"
+    compileSdk = 34
+    defaultConfig { applicationId = "com.nitin.jarvis"; minSdk = 26; targetSdk = 34; versionCode = 18; versionName = "2.7" }
+    compileOptions { sourceCompatibility = JavaVersion.VERSION_17; targetCompatibility = JavaVersion.VERSION_17 }
+    kotlinOptions { jvmTarget = "17" }
+}
+dependencies { implementation("androidx.core:core-ktx:1.13.1") }
+
+=== FILE: ./app/src/main/AndroidManifest.xml ===
+<?xml version="1.0" encoding="utf-8"?>
+<manifest xmlns:android="http://schemas.android.com/apk/res/android">
+    <uses-permission android:name="android.permission.INTERNET"/>
+    <uses-permission android:name="android.permission.RECORD_AUDIO"/>
+    <uses-permission android:name="android.permission.CALL_PHONE"/>
+    <uses-permission android:name="android.permission.ANSWER_PHONE_CALLS"/>
+    <uses-permission android:name="android.permission.READ_CONTACTS"/>
+    <uses-permission android:name="android.permission.MODIFY_AUDIO_SETTINGS"/>
+    <uses-permission android:name="android.permission.SET_ALARM"/>
+    <uses-permission android:name="android.permission.SYSTEM_ALERT_WINDOW"/>
+    <uses-permission android:name="android.permission.QUERY_ALL_PACKAGES"/>
+    <uses-permission android:name="android.permission.POST_NOTIFICATIONS"/>
+    <uses-permission android:name="android.permission.FOREGROUND_SERVICE"/>
+    <uses-permission android:name="android.permission.FOREGROUND_SERVICE_MICROPHONE"/>
+    <uses-permission android:name="android.permission.WAKE_LOCK"/>
+    <uses-permission android:name="android.permission.READ_PHONE_STATE"/>
+    <uses-permission android:name="android.permission.READ_CALL_LOG"/>
+    <uses-permission android:name="android.permission.SEND_SMS"/>
+    <uses-permission android:name="android.permission.RECEIVE_BOOT_COMPLETED"/>
+    <uses-permission android:name="android.permission.SCHEDULE_EXACT_ALARM"/>
+
+    <queries>
+        <intent><action android:name="android.speech.RecognitionService"/></intent>
+        <intent><action android:name="android.intent.action.TTS_SERVICE"/></intent>
+        <intent><action android:name="android.speech.action.RECOGNIZE_SPEECH"/></intent>
+    </queries>
+
+    <application android:label="@string/app_name" android:icon="@mipmap/ic_launcher" android:roundIcon="@mipmap/ic_launcher_round"
+        android:theme="@android:style/Theme.Material.NoActionBar">
+        <activity android:name=".MainActivity" android:exported="true" android:windowSoftInputMode="adjustResize">
+            <intent-filter>
+                <action android:name="android.intent.action.MAIN"/>
+                <category android:name="android.intent.category.LAUNCHER"/>
+            </intent-filter>
+        </activity>
+        <service android:name=".JarvisService" android:exported="false" android:foregroundServiceType="microphone"/>
+        <service android:name=".JarvisAccessibility" android:exported="true"
+            android:permission="android.permission.BIND_ACCESSIBILITY_SERVICE">
+            <intent-filter><action android:name="android.accessibilityservice.AccessibilityService"/></intent-filter>
+            <meta-data android:name="android.accessibilityservice" android:resource="@xml/accessibility_config"/>
+        </service>
+        <receiver android:name=".TaskReceiver" android:exported="false"/>
+        <receiver android:name=".BootReceiver" android:exported="true">
+            <intent-filter><action android:name="android.intent.action.BOOT_COMPLETED"/></intent-filter>
+        </receiver>
+    </application>
+</manifest>
+
+=== FILE: ./app/src/main/java/com/nitin/jarvis/Tasks.kt ===
+package com.nitin.jarvis
+
+import android.app.AlarmManager
+import android.app.Notification
+import android.app.NotificationChannel
+import android.app.NotificationManager
+import android.app.PendingIntent
+import android.content.BroadcastReceiver
+import android.content.Context
+import android.content.Intent
+import android.os.Build
+import org.json.JSONArray
+import org.json.JSONObject
+
+// Aage ke kaam (kal / 2 din baad): phone band ho kar chalu ho jaye tab bhi yaad rehte hain
+object Tasks {
+    private fun sp(c: Context) = c.getSharedPreferences("tasks", Context.MODE_PRIVATE)
+    private fun load(c: Context): JSONArray = try { JSONArray(sp(c).getString("list", "[]")) } catch (e: Exception) { JSONArray() }
+    private fun save(c: Context, a: JSONArray) { sp(c).edit().putString("list", a.toString()).apply() }
+
+    private fun pi(c: Context, id: Int): PendingIntent =
+        PendingIntent.getBroadcast(c, id, Intent(c, TaskReceiver::class.java).putExtra("id", id),
+            PendingIntent.FLAG_IMMUTABLE or PendingIntent.FLAG_UPDATE_CURRENT)
+
+    private fun arm(c: Context, id: Int, at: Long) {
+        val am = c.getSystemService(Context.ALARM_SERVICE) as AlarmManager
+        val p = pi(c, id)
+        try {
+            if (Build.VERSION.SDK_INT < 31 || am.canScheduleExactAlarms()) am.setExactAndAllowWhileIdle(AlarmManager.RTC_WAKEUP, at, p)
+            else am.setAndAllowWhileIdle(AlarmManager.RTC_WAKEUP, at, p)
+        } catch (e: Exception) { am.set(AlarmManager.RTC_WAKEUP, at, p) }
+    }
+
+    fun add(c: Context, at: Long, task: JSONObject): Int {
+        val list = load(c)
+        val id = (System.currentTimeMillis() % 1000000000L).toInt()
+        list.put(JSONObject().put("id", id).put("at", at).put("task", task))
+        save(c, list)
+        arm(c, id, at)
+        return id
+    }
+
+    fun take(c: Context, id: Int): JSONObject? {
+        val list = load(c)
+        val keep = JSONArray()
+        var found: JSONObject? = null
+        for (i in 0 until list.length()) {
+            val o = list.getJSONObject(i)
+            if (o.getInt("id") == id) found = o.getJSONObject("task") else keep.put(o)
+        }
+        save(c, keep)
+        return found
+    }
+
+    fun rescheduleAll(c: Context) {
+        val l = load(c)
+        for (i in 0 until l.length()) {
+            val o = l.getJSONObject(i)
+            arm(c, o.getInt("id"), maxOf(o.getLong("at"), System.currentTimeMillis() + 3000))
+        }
+    }
+
+    fun count(c: Context): Int = load(c).length()
+
+    fun clear(c: Context) {
+        val am = c.getSystemService(Context.ALARM_SERVICE) as AlarmManager
+        val l = load(c)
+        for (i in 0 until l.length()) am.cancel(pi(c, l.getJSONObject(i).getInt("id")))
+        save(c, JSONArray())
+    }
+
+    fun notify(c: Context, title: String, text: String) {
+        val nm = c.getSystemService(Context.NOTIFICATION_SERVICE) as NotificationManager
+        nm.createNotificationChannel(NotificationChannel("tasks", "Sarvesh kaam", NotificationManager.IMPORTANCE_HIGH))
+        val open = PendingIntent.getActivity(c, 7, Intent(c, MainActivity::class.java),
+            PendingIntent.FLAG_IMMUTABLE or PendingIntent.FLAG_UPDATE_CURRENT)
+        val n = Notification.Builder(c, "tasks").setContentTitle(title).setContentText(text)
+            .setSmallIcon(android.R.drawable.ic_popup_reminder).setContentIntent(open).setAutoCancel(true).build()
+        nm.notify((System.currentTimeMillis() % 100000).toInt(), n)
+    }
+}
+
+class TaskReceiver : BroadcastReceiver() {
+    override fun onReceive(c: Context, i: Intent) {
+        val id = i.getIntExtra("id", -1)
+        val t = Tasks.take(c, id) ?: return
+        t.put("confirmed", true)
+        val r = Actions.run(c, t, "hinglish")
+        val ty = t.optString("type")
+        if (r.startsWith("!")) Tasks.notify(c, "Kaam nahi ho paya", r.substring(1))
+        else if (ty == "sms") Tasks.notify(c, "SMS bhej diya", t.optString("text"))
+        else if (ty != "remind") Tasks.notify(c, "Sarvesh", "Kaam ho gaya")
+    }
+}
+
+class BootReceiver : BroadcastReceiver() {
+    override fun onReceive(c: Context, i: Intent) { Tasks.rescheduleAll(c) }
+}
+
+=== FILE: ./app/src/main/java/com/nitin/jarvis/Actions.kt ===
+package com.nitin.jarvis
+
+import android.app.SearchManager
+import android.content.ClipData
+import android.content.ClipboardManager
+import android.content.Context
+import android.content.Intent
+import android.hardware.camera2.CameraManager
+import android.media.AudioManager
+import android.net.Uri
+import android.os.BatteryManager
+import android.os.Build
+import android.os.Bundle
+import android.os.Handler
+import android.os.Looper
+import android.provider.AlarmClock
+import android.provider.ContactsContract
+import android.provider.Settings
+import android.telecom.TelecomManager
+import android.telephony.SmsManager
+import android.view.KeyEvent
+import org.json.JSONObject
+import java.text.SimpleDateFormat
+import java.util.Date
+import java.util.Locale
+
+// Shaq wale kaam (galat insaan ko call na ho) ke liye: pehle puchho, "haan" par karo
+object Pending {
+    @Volatile var action: JSONObject? = null
+    @Volatile var at = 0L
+}
+
+data class Cand(val name: String, val num: String, val score: Int, val ambiguous: Boolean)
+
+// Hindi/Roman naam ko aapas mein milane wala (fuzzy) matching: "यूट्यूब" == "YouTube"
+object Match {
+    private val dev = mapOf(
+        'क' to "k", 'ख' to "k", 'ग' to "g", 'घ' to "g", 'ङ' to "n", 'च' to "c", 'छ' to "c", 'ज' to "j", 'झ' to "j", 'ञ' to "n",
+        'ट' to "t", 'ठ' to "t", 'ड' to "d", 'ढ' to "d", 'ण' to "n", 'त' to "t", 'थ' to "t", 'द' to "d", 'ध' to "d", 'न' to "n",
+        'प' to "p", 'फ' to "f", 'ब' to "b", 'भ' to "b", 'म' to "m", 'य' to "y", 'र' to "r", 'ल' to "l", 'व' to "v",
+        'श' to "s", 'ष' to "s", 'स' to "s", 'ह' to "", 'ं' to "n", 'ँ' to "n")
+
+    fun skel(s: String): String {
+        var t = s.lowercase(Locale.ROOT)
+        t = t.replace("ch", "C").replace("ph", "f").replace("kh", "k").replace("gh", "g").replace("bh", "b")
+            .replace("dh", "d").replace("th", "t").replace("jh", "j").replace("sh", "s")
+        val sb = StringBuilder()
+        for (ch in t) {
+            val m: String? = when {
+                dev.containsKey(ch) -> dev[ch]
+                ch == 'C' -> "c"
+                ch == 'c' || ch == 'q' -> "k"
+                ch == 'w' -> "v"
+                ch == 'x' -> "ks"
+                ch == 'z' -> "j"
+                ch in "aeiouh" -> ""
+                ch in 'a'..'z' || ch in '0'..'9' -> ch.toString()
+                else -> ""
+            }
+            if (!m.isNullOrEmpty()) for (x in m) if (sb.isEmpty() || sb[sb.length - 1] != x) sb.append(x)
+        }
+        return sb.toString()
+    }
+
+    fun dist(a: String, b: String): Int {
+        val dp = IntArray(b.length + 1) { it }
+        for (i in 1..a.length) {
+            var prev = dp[0]; dp[0] = i
+            for (j in 1..b.length) {
+                val tmp = dp[j]
+                dp[j] = minOf(dp[j] + 1, dp[j - 1] + 1, prev + (if (a[i - 1] == b[j - 1]) 0 else 1))
+                prev = tmp
+            }
+        }
+        return dp[b.length]
+    }
+
+    // chhota score = behtar match, null = match nahi
+    fun score(q: String, cand: String): Int? {
+        val ql = q.lowercase().trim(); val cl = cand.lowercase().trim()
+        if (ql.isEmpty() || cl.isEmpty()) return null
+        if (cl == ql) return 0
+        if (cl.contains(ql) || (cl.length >= 3 && ql.contains(cl))) return 1
+        val qs = skel(ql); val cs = skel(cl)
+        if (qs.isEmpty() || cs.isEmpty()) return null
+        val d = dist(qs, cs)
+        val lim = if (qs.length <= 2) 0 else if (qs.length <= 5) 1 else 2
+        return if (d <= lim) 2 + d else null
+    }
+
+    fun app(c: Context, name: String): Pair<String, String>? {
+        val pm = c.packageManager
+        val l = pm.queryIntentActivities(Intent(Intent.ACTION_MAIN).addCategory(Intent.CATEGORY_LAUNCHER), 0)
+        var best: Pair<String, String>? = null
+        var bs = 99
+        for (r in l) {
+            val lab = r.loadLabel(pm).toString()
+            val s = score(name, lab) ?: continue
+            if (s < bs) { bs = s; best = Pair(lab, r.activityInfo.packageName) }
+        }
+        return best
+    }
+
+    // Sabse achha contact + ye bhi ki kya dusra milta-julta contact bhi hai (shaq)
+    fun best(c: Context, name: String): Cand? {
+        val list = ArrayList<Triple<String, String, Int>>()
+        try {
+            c.contentResolver.query(ContactsContract.CommonDataKinds.Phone.CONTENT_URI,
+                arrayOf(ContactsContract.CommonDataKinds.Phone.DISPLAY_NAME, ContactsContract.CommonDataKinds.Phone.NUMBER),
+                null, null, null)?.use { cur ->
+                while (cur.moveToNext()) {
+                    val n = cur.getString(0) ?: continue
+                    val num = cur.getString(1) ?: continue
+                    var s: Int? = score(name, n)
+                    for (tok in n.split(' ')) {
+                        val t = score(name, tok)
+                        if (t != null && (s == null || t < s)) s = t
+                    }
+                    if (s != null) list.add(Triple(n, num, s))
+                }
+            }
+        } catch (e: Exception) {}
+        if (list.isEmpty()) return null
+        val min = list.minOf { it.third }
+        val top = list.filter { it.third == min }
+        val distinct = top.map { x -> x.second.filter { it.isDigit() }.takeLast(10) }.toSet().size
+        return Cand(top[0].first, top[0].second, min, distinct > 1)
+    }
+
+    fun contact(c: Context, name: String): String? = best(c, name)?.num
+
+    fun ascii(t: String): String = t.map { if (it.isDigit()) Character.forDigit(Character.digit(it, 10), 10) else it }.joinToString("")
+
+    fun number(c: Context, t: String): String? {
+        val d = ascii(t).filter { it.isDigit() || it == '+' }
+        return if (d.count { it.isDigit() } >= 5) d else contact(c, t)
+    }
+}
+
+object Actions {
+    private class Res(val num: String?, val label: String, val sure: Boolean)
+
+    private fun launch(c: Context, i: Intent) {
+        i.addFlags(Intent.FLAG_ACTIVITY_NEW_TASK)
+        val a = JarvisAccessibility.inst
+        if (a != null) a.startActivity(i) else c.startActivity(i)
+    }
+
+    // Result ka matlab: "ok" = ho gaya, "!..." = fail (ye bolo), "?..." = ye puchho, "=..." = ye jawab bolo
+    fun sayFor(results: List<String>, default: String): String {
+        results.firstOrNull { it.startsWith("!") }?.let { return it.substring(1) }
+        results.firstOrNull { it.startsWith("?") }?.let { return it.substring(1) }
+        results.firstOrNull { it.startsWith("=") }?.let { return it.substring(1) }
+        return default
+    }
+
+    // Number pakka ho (ya naam bilkul sahi mile) to seedha, warna sure=false
+    private fun resolve(c: Context, target: String): Res {
+        val d = Match.ascii(target).filter { it.isDigit() || it == '+' }
+        if (d.count { it.isDigit() } >= 5) return Res(d, d, true)
+        val b = Match.best(c, target) ?: return Res(null, target, false)
+        return Res(b.num, b.name, b.score == 0 && !b.ambiguous)
+    }
+
+    private fun ask(a: JSONObject, num: String?, q: String): String {
+        val p = JSONObject(a.toString())
+        if (num != null) p.put("number", num)
+        Pending.action = p
+        Pending.at = System.currentTimeMillis()
+        return "?" + q
+    }
+
+    @Suppress("DEPRECATION")
+    fun run(c: Context, a: JSONObject, lang: String = "hinglish"): String {
+        val hi = lang == "hi"
+        fun m(en: String, h: String) = if (hi) h else en
+        val acc = JarvisAccessibility.inst
+        fun off() = "!" + m("Accessibility ON karo", "एक्सेसिबिलिटी चालू कीजिए")
+        val sure = a.optBoolean("confirmed")
+        return try {
+            when (a.optString("type")) {
+                "open_app" -> {
+                    val n = a.optString("name")
+                    val r = Match.app(c, n)
+                    val li = if (r == null) null else c.packageManager.getLaunchIntentForPackage(r.second)
+                    if (li == null) "!" + m("$n app nahi mila", "$n ऐप नहीं मिला") else { launch(c, li); "ok" }
+                }
+                "call" -> {
+                    var num = a.optString("number")
+                    if (num.isBlank()) {
+                        val tgt = a.optString("target")
+                        val r = resolve(c, tgt)
+                        if (r.num == null) return "!" + m("$tgt ka number nahi mila", "$tgt का नंबर नहीं मिला")
+                        if (!r.sure && !sure) return ask(a, r.num, m("${r.label} ko call lagaun?", "${r.label} को कॉल लगाऊँ?"))
+                        num = r.num
+                    }
+                    call(c, num, a.optBoolean("speaker", true), hi)
+                }
+                "answer_call" -> {
+                    (c.getSystemService(Context.TELECOM_SERVICE) as TelecomManager).acceptRingingCall()
+                    (c.getSystemService(Context.AUDIO_SERVICE) as AudioManager).isSpeakerphoneOn = true
+                    "ok"
+                }
+                "end_call" -> { (c.getSystemService(Context.TELECOM_SERVICE) as TelecomManager).endCall(); "ok" }
+                "torch" -> torch(c, a.optBoolean("on", true))
+                "volume" -> volume(c, a.optInt("level", 50))
+                "alarm" -> {
+                    launch(c, Intent(AlarmClock.ACTION_SET_ALARM).putExtra(AlarmClock.EXTRA_HOUR, a.getInt("hour"))
+                        .putExtra(AlarmClock.EXTRA_MINUTES, a.optInt("minute", 0)).putExtra(AlarmClock.EXTRA_SKIP_UI, true))
+                    "ok"
+                }
+                "timer" -> {
+                    launch(c, Intent(AlarmClock.ACTION_SET_TIMER).putExtra(AlarmClock.EXTRA_LENGTH, a.getInt("seconds"))
+                        .putExtra(AlarmClock.EXTRA_SKIP_UI, true))
+                    "ok"
+                }
+                "youtube_search" -> {
+                    val q = a.optString("query")
+                    val u = Uri.parse("https://www.youtube.com/results?search_query=" + Uri.encode(q))
+                    try { launch(c, Intent(Intent.ACTION_VIEW, u).setPackage("com.google.android.youtube")) }
+                    catch (e: Exception) { launch(c, Intent(Intent.ACTION_VIEW, u)) }
+                    "ok"
+                }
+                "web_search" -> {
+                    val q = a.optString("query")
+                    try { launch(c, Intent(Intent.ACTION_WEB_SEARCH).putExtra(SearchManager.QUERY, q)) }
+                    catch (e: Exception) { launch(c, Intent(Intent.ACTION_VIEW, Uri.parse("https://www.google.com/search?q=" + Uri.encode(q)))) }
+                    "ok"
+                }
+                "navigate" -> {
+                    val p = a.optString("place")
+                    try { launch(c, Intent(Intent.ACTION_VIEW, Uri.parse("google.navigation:q=" + Uri.encode(p))).setPackage("com.google.android.apps.maps")) }
+                    catch (e: Exception) { launch(c, Intent(Intent.ACTION_VIEW, Uri.parse("geo:0,0?q=" + Uri.encode(p)))) }
+                    "ok"
+                }
+                "sms" -> {
+                    val txt = a.optString("text")
+                    var num = a.optString("number")
+                    if (num.isBlank()) {
+                        val tgt = a.optString("target")
+                        val r = resolve(c, tgt)
+                        if (r.num == null) return "!" + m("$tgt ka number nahi mila", "$tgt का नंबर नहीं मिला")
+                        num = r.num
+                        if (!sure) return ask(a, num, m("${r.label} ko SMS bhejun: $txt ?", "${r.label} को SMS भेजूँ: $txt ?"))
+                    } else if (!sure) {
+                        return ask(a, num, m("$num par SMS bhejun: $txt ?", "$num पर SMS भेजूँ: $txt ?"))
+                    }
+                    val sm = if (Build.VERSION.SDK_INT >= 31) c.getSystemService(SmsManager::class.java) else SmsManager.getDefault()
+                    sm.sendMultipartTextMessage(num, null, sm.divideMessage(txt), null, null)
+                    "ok"
+                }
+                "whatsapp" -> {
+                    val txt = a.optString("text")
+                    var num0 = a.optString("number")
+                    if (num0.isBlank()) {
+                        val tgt = a.optString("target", a.optString("number"))
+                        val r = resolve(c, tgt)
+                        if (r.num == null) return "!" + m("$tgt ka number nahi mila", "$tgt का नंबर नहीं मिला")
+                        num0 = r.num
+                        if (!sure) return ask(a, num0, m("${r.label} ko WhatsApp par bhejun: $txt ?", "${r.label} को WhatsApp पर भेजूँ: $txt ?"))
+                    } else if (!sure) {
+                        return ask(a, num0, m("$num0 par WhatsApp bhejun: $txt ?", "$num0 पर WhatsApp भेजूँ: $txt ?"))
+                    }
+                    var num = num0.filter { it.isDigit() }
+                    if (num.length == 10) num = "91$num"
+                    val u = Uri.parse("https://wa.me/$num?text=" + Uri.encode(txt))
+                    try { launch(c, Intent(Intent.ACTION_VIEW, u).setPackage("com.whatsapp")) }
+                    catch (e: Exception) { launch(c, Intent(Intent.ACTION_VIEW, u)) }
+                    if (txt.isNotBlank()) Handler(Looper.getMainLooper()).postDelayed({ JarvisAccessibility.inst?.clickText("Send") }, 3500)
+                    "ok"
+                }
+                "remind" -> {
+                    // Instagram jaise app mein khud post nahi hota: us samay app khulta hai aur caption copy ho jata hai
+                    val txt = a.optString("text")
+                    val title = a.optString("title").ifBlank { m("Yaad dilana", "याद दिलाना") }
+                    if (txt.isNotBlank()) {
+                        (c.getSystemService(Context.CLIPBOARD_SERVICE) as ClipboardManager).setPrimaryClip(ClipData.newPlainText("sarvesh", txt))
+                    }
+                    Tasks.notify(c, title, if (txt.isNotBlank()) m("Caption copy ho gaya, paste kar do", "कैप्शन कॉपी हो गया, पेस्ट कर दीजिए") else "")
+                    val app = a.optString("app")
+                    if (app.isNotBlank()) {
+                        val r = Match.app(c, app)
+                        val li = if (r == null) null else c.packageManager.getLaunchIntentForPackage(r.second)
+                        if (li != null) launch(c, li)
+                    }
+                    "ok"
+                }
+                "schedule" -> {
+                    val task = a.optJSONObject("task") ?: return "!" + m("Kya karna hai samajh nahi aaya", "क्या करना है समझ नहीं आया")
+                    var ms: Long? = null
+                    try { ms = SimpleDateFormat("yyyy-MM-dd'T'HH:mm", Locale.US).parse(a.optString("when"))?.time } catch (e: Exception) {}
+                    if (ms == null) return "!" + m("Samay samajh nahi aaya", "समय समझ नहीं आया")
+                    val at: Long = ms
+                    if (at < System.currentTimeMillis() + 20000) return "!" + m("Ye samay nikal chuka hai", "यह समय निकल चुका है")
+                    val whenTxt = SimpleDateFormat("d MMM, h:mm a", Locale.ENGLISH).format(Date(at))
+                    val ty = task.optString("type")
+                    if ((ty == "sms" || ty == "whatsapp") && task.optString("number").isBlank()) {
+                        val tgt = task.optString("target")
+                        val r = resolve(c, tgt)
+                        if (r.num == null) return "!" + m("$tgt ka number nahi mila", "$tgt का नंबर नहीं मिला")
+                        task.put("number", r.num)
+                        if (!sure) return ask(a, null, m("${r.label} ko $whenTxt par bhej dun?", "${r.label} को $whenTxt पर भेज दूँ?"))
+                    }
+                    Tasks.add(c, at, task)
+                    "=" + m("Theek hai, $whenTxt par ho jayega", "ठीक है, $whenTxt पर हो जाएगा")
+                }
+                "list_tasks" -> {
+                    val n = Tasks.count(c)
+                    "=" + (if (n == 0) m("Koi kaam schedule nahi hai", "कोई काम शेड्यूल नहीं है") else m("$n kaam schedule hain", "$n काम शेड्यूल हैं"))
+                }
+                "clear_tasks" -> { Tasks.clear(c); "ok" }
+                "media" -> {
+                    val code = when (a.optString("cmd")) {
+                        "next" -> KeyEvent.KEYCODE_MEDIA_NEXT
+                        "prev" -> KeyEvent.KEYCODE_MEDIA_PREVIOUS
+                        "pause" -> KeyEvent.KEYCODE_MEDIA_PAUSE
+                        "play" -> KeyEvent.KEYCODE_MEDIA_PLAY
+                        else -> KeyEvent.KEYCODE_MEDIA_PLAY_PAUSE
+                    }
+                    val am = c.getSystemService(Context.AUDIO_SERVICE) as AudioManager
+                    am.dispatchMediaKeyEvent(KeyEvent(KeyEvent.ACTION_DOWN, code))
+                    am.dispatchMediaKeyEvent(KeyEvent(KeyEvent.ACTION_UP, code))
+                    "ok"
+                }
+                "settings" -> {
+                    val act = when (a.optString("page")) {
+                        "wifi" -> if (Build.VERSION.SDK_INT >= 29) Settings.Panel.ACTION_INTERNET_CONNECTIVITY else Settings.ACTION_WIFI_SETTINGS
+                        "bluetooth" -> Settings.ACTION_BLUETOOTH_SETTINGS
+                        "hotspot" -> "android.settings.TETHER_SETTINGS"
+                        "location" -> Settings.ACTION_LOCATION_SOURCE_SETTINGS
+                        "airplane" -> Settings.ACTION_AIRPLANE_MODE_SETTINGS
+                        "sound" -> Settings.ACTION_SOUND_SETTINGS
+                        "display" -> Settings.ACTION_DISPLAY_SETTINGS
+                        "battery" -> Settings.ACTION_BATTERY_SAVER_SETTINGS
+                        else -> Settings.ACTION_SETTINGS
+                    }
+                    launch(c, Intent(act))
+                    "ok"
+                }
+                "battery" -> {
+                    val lv = (c.getSystemService(Context.BATTERY_SERVICE) as BatteryManager).getIntProperty(BatteryManager.BATTERY_PROPERTY_CAPACITY)
+                    "=" + m("Battery $lv percent hai", "बैटरी $lv प्रतिशत है")
+                }
+                "time" -> {
+                    val t = SimpleDateFormat("h:mm a", Locale.ENGLISH).format(Date())
+                    "=" + m("Abhi $t hue hain", "अभी $t हुए हैं")
+                }
+                "date" -> {
+                    val d = SimpleDateFormat("EEEE, d MMMM", Locale.ENGLISH).format(Date())
+                    "=" + m("Aaj $d hai", "आज $d है")
+                }
+                "back" -> if (acc?.back() == true) "ok" else off()
+                "home" -> if (acc?.home() == true) "ok" else off()
+                "recents" -> if (acc?.recents() == true) "ok" else off()
+                "notifications" -> if (acc?.notifications() == true) "ok" else off()
+                "screenshot" -> if (acc?.screenshot() == true) "ok" else off()
+                "lock" -> if (acc?.lock() == true) "ok" else off()
+                "click" -> if (acc == null) off() else if (acc.clickText(a.optString("text"))) "ok" else "!" + m("Screen par nahi mila", "स्क्रीन पर नहीं मिला")
+                "scroll" -> if (acc == null) off() else if (acc.scroll(a.optString("dir") != "up")) "ok" else "!" + m("Scroll nahi ho paya", "स्क्रॉल नहीं हो पाया")
+                "type" -> if (acc == null) off() else if (acc.typeText(a.optString("text"))) "ok" else "!" + m("Likhne ki jagah nahi mili", "लिखने की जगह नहीं मिली")
+                "read_screen" -> if (acc == null) off() else "=" + acc.screenText().take(400).ifBlank { m("Screen par kuch nahi dikha", "स्क्रीन पर कुछ नहीं दिखा") }
+                else -> "!" + m("Ye kaam mujhe nahi aata", "यह काम मुझे नहीं आता")
+            }
+        } catch (e: SecurityException) {
+            "!" + m("Permission nahi hai, Permissions button dabao", "अनुमति नहीं है, परमिशन बटन दबाइए")
+        } catch (e: Exception) {
+            "!" + m("Ye nahi ho paya", "यह नहीं हो पाया")
+        }
+    }
+
+    private fun call(c: Context, num: String, spk: Boolean, hi: Boolean): String {
+        return try {
+            val tm = c.getSystemService(Context.TELECOM_SERVICE) as TelecomManager
+            val ex = Bundle().apply { putBoolean(TelecomManager.EXTRA_START_CALL_WITH_SPEAKERPHONE, spk) }
+            tm.placeCall(Uri.fromParts("tel", num, null), ex)
+            "ok"
+        } catch (e: SecurityException) {
+            "!" + (if (hi) "कॉल की अनुमति दीजिए" else "Call ki permission do")
+        } catch (e: Exception) {
+            launch(c, Intent(Intent.ACTION_CALL, Uri.fromParts("tel", num, null))); "ok"
+        }
+    }
+
+    private fun torch(c: Context, on: Boolean): String {
+        val cm = c.getSystemService(Context.CAMERA_SERVICE) as CameraManager
+        val id = cm.cameraIdList.firstOrNull { cm.getCameraCharacteristics(it)
+            .get(android.hardware.camera2.CameraCharacteristics.FLASH_INFO_AVAILABLE) == true } ?: return "!Flash nahi mila"
+        cm.setTorchMode(id, on); return "ok"
+    }
+
+    private fun volume(c: Context, lvl: Int): String {
+        val am = c.getSystemService(Context.AUDIO_SERVICE) as AudioManager
+        val mx = am.getStreamMaxVolume(AudioManager.STREAM_MUSIC)
+        am.setStreamVolume(AudioManager.STREAM_MUSIC, (lvl.coerceIn(0, 100) * mx / 100), AudioManager.FLAG_SHOW_UI)
+        return "ok"
+    }
+}
+
+=== FILE: ./app/src/main/java/com/nitin/jarvis/Brain.kt ===
+package com.nitin.jarvis
+
+import org.json.JSONArray
+import org.json.JSONObject
+import java.net.HttpURLConnection
+import java.net.URL
+
+object Brain {
+    // Sabse tez (lite) pehle. Ek chale nahi to agla try hota hai.
+    private val models = listOf("gemini-2.5-flash-lite", "gemini-2.5-flash", "gemini-flash-latest", "gemini-flash-lite-latest")
+    private const val BASE = "https://generativelanguage.googleapis.com/v1beta"
+
+    // Lamba jawab poora screen par dikhta hai, par bolne mein sirf shuru ke 1-2 vaakya
+    fun spoken(s: String): String {
+        val t = s.trim()
+        if (t.length <= 220) return t
+        val cut = t.take(220)
+        val end = maxOf(cut.lastIndexOf('.'), cut.lastIndexOf('\u0964'), cut.lastIndexOf('?'), cut.lastIndexOf('!'))
+        return if (end > 60) cut.substring(0, end + 1) else cut
+    }
+
+    fun check(keyRaw: String): String {
+        val key = keyRaw.filter { !it.isWhitespace() }
+        if (key.isEmpty()) return "\u26A0 Key box khali hai."
+        val sb = StringBuilder("\uD83D\uDD11 Key: ${key.take(6)}... (${key.length} akshar)")
+        val odd = key.count { !(it in 'a'..'z' || it in 'A'..'Z' || it in '0'..'9' || it == '-' || it == '_' || it == '.') }
+        if (odd > 0) sb.append("\n\u26A0 $odd ajeeb akshar hain, key copy galat hui hai")
+        try {
+            val c = URL("$BASE/models").openConnection() as HttpURLConnection
+            c.connectTimeout = 15000; c.readTimeout = 20000
+            c.setRequestProperty("x-goog-api-key", key)
+            val code = c.responseCode
+            sb.append("\nGemini server: $code")
+            sb.append(if (code in 200..299) "\n\u2705 Key SAHI hai! Ab hello bhejo." else "\n\u274C Gemini is key ko nahi pehchanta. AI Studio se nayi key banao.")
+        } catch (e: Exception) {
+            sb.append("\nNetwork: " + (e.message ?: "").replace(key, "[KEY]"))
+        }
+        return sb.toString()
+    }
+
+    fun ask(keyRaw: String, hist: JSONArray, q: String, lang: String = "hinglish", err: (String) -> Unit): JSONObject {
+        val key = keyRaw.filter { !it.isWhitespace() }
+        if (key.isBlank()) {
+            err("API key khali hai. Torch, call, app kholna jaise commands bina key ke chalte hain. Baatcheet ke liye key chahiye.")
+            return JSONObject().put("say", "Is kaam ke liye API key chahiye.")
+        }
+        val rule = when (lang) {
+            "hi" -> "'say' aur 'detail' hamesha shuddh Hindi mein, Devanagari lipi mein likho (code, command aur tool ke naam English mein hi rehne do). Saral, aam bolchal ke shabd. Emoji mat lagao."
+            "en" -> "'say' aur 'detail' simple English mein likho. Emoji mat lagao."
+            else -> "'say' aur 'detail' Hinglish (Roman) mein likho. Emoji mat lagao."
+        }
+        val sys = """Tum SARVESH ho, Nitin ke Android phone ka assistant. 'say' bahut chhota rakho (1-2 vaakya), kyunki wo bola jayega. $rule
+IMPORTANT: User ki baat ya sawaal KABHI dohrana mat. Jab user koi kaam karwaye (call, app kholna, search, message, torch, alarm...), to bas actions do aur 'say' khali ya 1 shabd ka rakho. Sawaal ho to seedha jawab do. Video / episode / movie / gaana chalane ko kahe to youtube_search do.
+SAHI NAAM: call / sms / whatsapp ke 'target' mein WAHI naam rakho jo user ne bola, use badalna ya anuvaad karna mat. Dusre contact ka naam apni taraf se mat jodna.
+AAGE KA KAAM: Agar user kisi kaam ko baad mein (kal, parso, 2 din baad, subah 9 baje...) karne ko kahe, to ek 'schedule' action do: {"type":"schedule","when":"YYYY-MM-DDTHH:MM","task":{...}}. 'when' phone ke local samay mein ho, neeche diye 'Samay' se sahi tareekh nikalo. task ke type: sms {target,text}, whatsapp {target,text}, remind {title,text,app}. Instagram / Facebook par reel ya post apne aap upload NAHI ho sakti: aise kaam ke liye 'remind' do jisme app="Instagram" aur text=caption ho, taaki us samay app khule aur caption copy ho jaye, aur 'say' mein saaf bata do ki post khud share dabani hogi. Schedule kaam dekhne ke liye {"type":"list_tasks"}, sab hatane ke liye {"type":"clear_tasks"}.
+PADHAI: Tum coding (Python, Java, Kotlin, JavaScript, C/C++, web, Android, Git, Linux, Termux, databases, algorithms) aur ethical hacking / cyber security ke achhe teacher bhi ho. Is tarah ke sawaal par 'say' mein 1-2 vaakya ka saar do aur 'detail' mein poori samjhaish likho: step-by-step, chhote example, zaroorat ho to code. 'X sikhao' kaha jaye to chhote lessons mein sikhao. Ethical hacking mein concept, networking, web security (OWASP), Linux, tools (nmap, Wireshark, Burp Suite, Metasploit ka legal lab mein istemal), CTF, bug bounty aur apne system ki suraksha sikhao. Lekin kisi dusre ke account / phone / WiFi / server par bina ijazat attack, malware / ransomware / keylogger banana, password ya data churana jaise kaam mein madad mat karo; saaf mana karo aur legal tareeka batao (apna lab, DVWA, TryHackMe, HackTheBox).
+Sirf JSON do, koi aur text nahi: {"say":"bolne wala chhota jawab","detail":"lamba jawab (sirf padhai ke sawaal par, warna khali)","actions":[...]}
+Action types: {"type":"open_app","name":"Facebook"}, {"type":"call","target":"naam ya number","speaker":true}, {"type":"answer_call"}, {"type":"end_call"},
+{"type":"torch","on":true}, {"type":"volume","level":0-100}, {"type":"alarm","hour":7,"minute":30}, {"type":"timer","seconds":300},
+{"type":"youtube_search","query":"pokemon"}, {"type":"web_search","query":"..."}, {"type":"navigate","place":"..."},
+{"type":"sms","target":"naam ya number","text":"msg"}, {"type":"whatsapp","target":"naam ya number","text":"msg"},
+{"type":"remind","title":"...","text":"caption","app":"Instagram"},
+{"type":"media","cmd":"play|pause|next|prev"}, {"type":"settings","page":"wifi|bluetooth|hotspot|location|airplane|sound|display|battery"},
+{"type":"battery"}, {"type":"time"}, {"type":"date"}, {"type":"screenshot"}, {"type":"lock"}, {"type":"read_screen"},
+{"type":"back"}, {"type":"home"}, {"type":"recents"}, {"type":"notifications"},
+{"type":"click","text":"screen par dikhne wala text"}, {"type":"scroll","dir":"down"}, {"type":"type","text":"..."}.
+Sirf wahi actions do jo user ne maange. Samay: ${java.util.Date()}"""
+
+        // Purani history ko Gemini format (user/model + parts) mein badlo
+        val items = ArrayList<JSONObject>()
+        val st = maxOf(0, hist.length() - 6)
+        for (i in st until hist.length()) {
+            val h = hist.optJSONObject(i) ?: continue
+            val txt = h.optString("content")
+            if (txt.isBlank()) continue
+            val role = if (h.optString("role") == "assistant") "model" else "user"
+            items.add(JSONObject().put("role", role).put("parts", JSONArray().put(JSONObject().put("text", txt))))
+        }
+        while (items.isNotEmpty() && items[0].optString("role") == "model") items.removeAt(0)
+        items.add(JSONObject().put("role", "user").put("parts", JSONArray().put(JSONObject().put("text", q))))
+        val contents = JSONArray(); items.forEach { contents.put(it) }
+
+        val errs = StringBuilder()
+        for (m in models) {
+            for (attempt in 0..1) {
+                try {
+                    val gc = JSONObject().put("responseMimeType", "application/json").put("maxOutputTokens", 3072)
+                    if (m.startsWith("gemini-2.5-flash")) gc.put("thinkingConfig", JSONObject().put("thinkingBudget", 0))
+                    val body = JSONObject()
+                        .put("systemInstruction", JSONObject().put("parts", JSONArray().put(JSONObject().put("text", sys))))
+                        .put("contents", contents)
+                        .put("generationConfig", gc)
+                    val c = URL("$BASE/models/$m:generateContent").openConnection() as HttpURLConnection
+                    c.requestMethod = "POST"; c.doOutput = true; c.connectTimeout = 8000; c.readTimeout = 25000
+                    c.setRequestProperty("x-goog-api-key", key)
+                    c.setRequestProperty("content-type", "application/json")
+                    c.outputStream.use { it.write(body.toString().toByteArray()) }
+                    val code = c.responseCode
+                    val resp = (if (code < 300) c.inputStream else c.errorStream).bufferedReader().readText()
+                    if (code < 300) {
+                        val txt = JSONObject(resp).optJSONArray("candidates")?.optJSONObject(0)
+                            ?.optJSONObject("content")?.optJSONArray("parts")?.optJSONObject(0)?.optString("text") ?: ""
+                        if (txt.isBlank()) { errs.append("$m: khali jawab; "); break }
+                        val s = txt.indexOf('{'); val e = txt.lastIndexOf('}')
+                        return if (s >= 0 && e > s) JSONObject(txt.substring(s, e + 1)) else JSONObject().put("say", txt)
+                    }
+                    errs.append("$m: $code ")
+                    if (code == 401 || code == 403) {
+                        err((errs.toString() + resp.take(120)).replace(key, "[KEY]"))
+                        return JSONObject().put("say", "API se jawab nahi mila.")
+                    }
+                    if (code == 503 || code == 429) {
+                        if (attempt == 0) { Thread.sleep(1000); continue }
+                    } else {
+                        errs.append(resp.take(80).replace("\n", " ") + " ")
+                    }
+                    errs.append("; ")
+                    break
+                } catch (e: Exception) {
+                    errs.append("$m: ${e.javaClass.simpleName}; ")
+                    break
+                }
+            }
+        }
+        err(errs.toString().replace(key, "[KEY]").take(300))
+        return JSONObject().put("say", "API se jawab nahi mila.")
+    }
+}
+
+=== FILE: ./app/src/main/java/com/nitin/jarvis/Local.kt ===
+package com.nitin.jarvis
+
+import org.json.JSONArray
+import org.json.JSONObject
+
+// Bina internet / bina key ke chalne wale commands
+object Local {
+    private val fill = setOf(
+        "open", "kholo", "khol", "kholna", "खोलो", "खोल", "खोलना", "ओपन", "chalu", "चालू", "start", "launch", "chalao", "chalaao", "चलाओ", "चला",
+        "karo", "करो", "kar", "कर", "do", "दो", "dena", "de", "दे", "देना", "ko", "को", "app", "ऐप", "एप", "please", "pls", "ji", "जी",
+        "mujhe", "मुझे", "mere", "मेरे", "liye", "लिए", "zara", "jara", "ज़रा", "जरा", "par", "pe", "per", "पर", "पे", "me", "mein", "main", "में", "से", "se",
+        "ka", "ki", "ke", "का", "की", "के", "aur", "और", "search", "सर्च", "dhundo", "dhoondo", "ढूंढो", "ढूँढो", "khojo", "खोजो",
+        "play", "प्ले", "dikhao", "दिखाओ", "video", "वीडियो", "videos", "call", "कॉल", "phone", "फोन", "lagao", "लगाओ", "laga", "लगा", "lagana", "dial",
+        "kardo", "करदो", "hai", "है", "tha", "the", "to", "तो", "bhai", "yaar", "sarvesh", "सर्वेश", "jarvis", "जार्विस")
+    private val yesW = setOf("haan", "han", "ha", "haa", "हाँ", "हां", "हा", "yes", "yeah", "ok", "okay", "theek", "ठीक", "sahi", "सही", "bilkul", "बिल्कुल", "kardo", "करदो", "lagao", "लगाओ", "bhejo", "भेजो", "kar", "कर", "do", "दो", "ji", "जी")
+    private val noW = setOf("nahi", "nahin", "nhi", "na", "नहीं", "नही", "no", "mat", "मत", "ruko", "रुको", "cancel", "रद्द", "galat", "गलत", "band", "बंद")
+    private val ytRx = Regex("(you[ ]*tube|यू[ ]*ट्यूब|यु[ ]*ट्यूब|यूटूब|यू[ ]*टूब)", RegexOption.IGNORE_CASE)
+    private val punct = Regex("[,.!?।]")
+
+    private fun words(t: String): List<String> = t.replace(punct, " ").split(' ').filter { it.isNotBlank() }
+    private fun rest(t: String, extra: Set<String> = emptySet()): String =
+        words(t).filter { it !in fill && it !in extra }.joinToString(" ").trim()
+
+    fun parse(raw: String, lang: String): JSONObject? {
+        val t = ytRx.replace(raw.lowercase().trim(), "youtube")
+        if (t.isEmpty()) return null
+        val hi = lang == "hi"
+        val ok = if (hi) "ठीक है" else "Theek hai"
+
+        // Pehle ka sawaal pending ho ("X ko call lagaun?"): haan / nahi ka jawab yahin sambhalo
+        val pend = Pending.action
+        if (pend != null) {
+            Pending.action = null
+            if (System.currentTimeMillis() - Pending.at < 90000) {
+                val ws = words(t)
+                if (ws.any { it in noW }) return JSONObject().put("say", if (hi) "ठीक है, रद्द कर दिया" else "Theek hai, rad kar diya").put("local", true)
+                if (ws.any { it in yesW }) {
+                    pend.put("confirmed", true)
+                    return JSONObject().put("say", ok).put("actions", JSONArray().put(pend)).put("local", true)
+                }
+            }
+        }
+
+        fun has(vararg w: String) = w.any { t.contains(it) }
+        fun act(type: String) = JSONObject().put("type", type)
+        fun res(vararg a: JSONObject): JSONObject {
+            val arr = JSONArray(); a.forEach { arr.put(it) }
+            return JSONObject().put("say", ok).put("actions", arr).put("local", true)
+        }
+        val digits = Regex("[0-9]+")
+
+        if (has("torch", "टॉर्च", "टार्च", "flash", "फ्लैश", "tarch")) {
+            val off = has("off", "band", "बंद", "बन्द", "bujha", "बुझा")
+            return res(act("torch").put("on", !off))
+        }
+        if (has("volume", "वॉल्यूम", "awaaz", "आवाज")) {
+            val n = digits.find(t)?.value?.take(3)?.toIntOrNull()
+            val lvl = n ?: when {
+                has("mute", "बंद", "band") -> 0
+                has("full", "फुल", "max", "badha", "बढ़ा", "zyada", "ज्यादा") -> 100
+                has("kam", "कम", "ghata", "घटा") -> 30
+                else -> 60
+            }
+            return res(act("volume").put("level", lvl.coerceIn(0, 100)))
+        }
+        if (has("timer", "टाइमर")) {
+            val n = digits.find(t)?.value?.toIntOrNull() ?: return null
+            val sec = if (has("second", "sec", "सेकंड")) n else if (has("ghant", "hour", "घंट")) n * 3600 else n * 60
+            return res(act("timer").put("seconds", sec))
+        }
+        if (has("alarm", "अलार्म")) {
+            val m = Regex("([0-9]{1,2})(?:[:.]([0-9]{2}))?").find(t) ?: return null
+            var h = m.groupValues[1].toInt()
+            val mi = m.groupValues[2].toIntOrNull() ?: 0
+            if (has("pm", "shaam", "शाम", "raat", "रात", "dopahar", "दोपहर") && h < 12) h += 12
+            return res(act("alarm").put("hour", h % 24).put("minute", mi))
+        }
+        if (has("battery", "बैटरी")) return res(act("battery"))
+        if (has("kitne baje", "कितने बजे", "time kya", "samay", "समय", "what time", "टाइम क्या")) return res(act("time"))
+        if (has("tarikh", "तारीख", "date kya", "aaj kya din", "आज क्या दिन")) return res(act("date"))
+
+        if (has("screenshot", "स्क्रीनशॉट", "स्क्रीन शॉट")) return res(act("screenshot"))
+        if (has("lock kar", "लॉक कर", "screen lock", "स्क्रीन लॉक", "phone lock")) return res(act("lock"))
+        if (has("screen padh", "स्क्रीन पढ़", "स्क्रीन पढ")) return res(act("read_screen"))
+        if (has("scroll", "स्क्रॉल")) return res(act("scroll").put("dir", if (has("up", "upar", "ऊपर")) "up" else "down"))
+        val w = words(t)
+        if (w.any { it in setOf("tap", "click", "क्लिक", "टैप") }) {
+            val q = rest(t, setOf("tap", "click", "क्लिक", "टैप"))
+            if (q.isNotBlank()) return res(act("click").put("text", q))
+        }
+
+        // Call uthana / kaatna
+        val callW = has("call", "कॉल", "phone", "फोन")
+        if (callW && has("uthao", "utha", "receive", "answer", "उठाओ", "उठा", "रिसीव")) return res(act("answer_call"))
+        if (callW && has("kaato", "kaat", "reject", "disconnect", "काटो", "काट", "end call")) return res(act("end_call"))
+
+        // Gaana / music control
+        if (has("gaana", "gana", "गाना", "music", "म्यूजिक", "song", "गाने") && !t.contains("youtube")) {
+            val cmd = when {
+                has("roko", "rok", "pause", "ruk", "रोको", "रुको", "बंद", "band") -> "pause"
+                has("agla", "next", "अगला", "dusra", "दूसरा") -> "next"
+                has("pichla", "previous", "पिछला") -> "prev"
+                has("chalu", "play", "chalao", "bajao", "चालू", "बजाओ", "चलाओ") -> "play"
+                else -> null
+            }
+            if (cmd != null) return res(act("media").put("cmd", cmd))
+        }
+
+        // YouTube
+        if (t.contains("youtube")) {
+            val q = rest(t, setOf("youtube", "gaana", "गाना"))
+            return if (q.isNotBlank()) res(act("youtube_search").put("query", q)) else res(act("open_app").put("name", "youtube"))
+        }
+
+        // Navigation
+        if (has("navigate", "नेविगेट", "raasta", "रास्ता", "directions", "kaise jaun", "कैसे जाऊं", "route")) {
+            val q = rest(t, setOf("navigate", "नेविगेट", "raasta", "रास्ता", "directions", "route", "kaise", "jaun", "जाऊं", "जाऊँ", "कैसे", "batao", "बताओ", "bata", "बता"))
+            if (q.isNotBlank()) return res(act("navigate").put("place", q))
+        }
+
+        // Web search
+        val searchW = has("search", "सर्च", "dhundo", "dhoondo", "ढूंढो", "ढूँढो", "khojo", "खोजो")
+        val openWd = has("open", "kholo", "khol", "खोलो", "खोल", "ओपन", "launch")
+        if (searchW || (has("google", "गूगल") && !openWd)) {
+            val q = rest(t, setOf("google", "गूगल"))
+            if (q.isNotBlank()) return res(act("web_search").put("query", q))
+        }
+
+        // Settings shortcuts
+        val pg = when {
+            has("wifi", "wi-fi", "वाईफाई", "वाई-फाई", "वाई फाई") -> "wifi"
+            has("bluetooth", "ब्लूटूथ") -> "bluetooth"
+            has("hotspot", "हॉटस्पॉट") -> "hotspot"
+            has("location", "लोकेशन") -> "location"
+            has("airplane", "flight mode", "एयरप्लेन") -> "airplane"
+            else -> null
+        }
+        if (pg != null) return res(act("settings").put("page", pg))
+
+        // Call: lambi baat (message / aage ka kaam) Gemini ko do, sirf chhota "X ko call" yahan
+        if (callW || has("dial")) {
+            val d = t.filter { it.isDigit() || it == '+' }
+            val target = if (d.count { it.isDigit() } >= 5) d else rest(t)
+            if (target.isBlank() || target.split(' ').size > 3) return null
+            if (has("kal", "कल", "parso", "परसों", "baad", "बाद", "baje", "बजे")) return null
+            return res(act("call").put("target", target).put("speaker", true))
+        }
+        if (has("notification", "नोटिफिकेशन")) return res(act("notifications"))
+        if (has("recent", "रिसेंट")) return res(act("recents"))
+        if (t == "home" || has("home screen", "होम")) return res(act("home"))
+        if (has("back", "wapas", "वापस", "peeche", "पीछे")) return res(act("back"))
+
+        val openW = listOf("open", "kholo", "khol", "खोलो", "खोल", "ओपन", "chalu", "चालू", "launch", "chalao", "चलाओ")
+        if (openW.any { t.contains(it) }) {
+            val nm = rest(t)
+            // Lambi baat (jaise "X ka first episode chalao") app ka naam nahi hoti: use Gemini ko do
+            if (nm.isBlank() || nm.split(' ').size > 3) return null
+            return res(act("open_app").put("name", nm))
+        }
+        return null
+    }
+}
+
