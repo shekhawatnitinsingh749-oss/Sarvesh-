@@ -1,0 +1,574 @@
+=== FILE: ./app/build.gradle.kts ===
+plugins { id("com.android.application"); id("org.jetbrains.kotlin.android") }
+android {
+    namespace = "com.nitin.jarvis"
+    compileSdk = 34
+    defaultConfig { applicationId = "com.nitin.jarvis"; minSdk = 26; targetSdk = 34; versionCode = 19; versionName = "2.8" }
+    compileOptions { sourceCompatibility = JavaVersion.VERSION_17; targetCompatibility = JavaVersion.VERSION_17 }
+    kotlinOptions { jvmTarget = "17" }
+}
+dependencies { implementation("androidx.core:core-ktx:1.13.1") }
+
+=== FILE: ./app/src/main/java/com/nitin/jarvis/Local.kt ===
+package com.nitin.jarvis
+
+import org.json.JSONArray
+import org.json.JSONObject
+
+// Bina internet / bina key ke chalne wale commands
+object Local {
+    private val fill = setOf(
+        "open", "kholo", "khol", "kholna", "खोलो", "खोल", "खोलना", "ओपन", "chalu", "चालू", "start", "launch", "chalao", "chalaao", "चलाओ", "चला",
+        "karo", "करो", "kar", "कर", "do", "दो", "dena", "de", "दे", "देना", "ko", "को", "app", "ऐप", "एप", "please", "pls", "ji", "जी",
+        "mujhe", "मुझे", "mere", "मेरे", "liye", "लिए", "zara", "jara", "ज़रा", "जरा", "par", "pe", "per", "पर", "पे", "me", "mein", "main", "में", "से", "se",
+        "ka", "ki", "ke", "का", "की", "के", "aur", "और", "search", "सर्च", "dhundo", "dhoondo", "ढूंढो", "ढूँढो", "khojo", "खोजो",
+        "play", "प्ले", "dikhao", "दिखाओ", "video", "वीडियो", "videos", "call", "कॉल", "phone", "फोन", "lagao", "लगाओ", "laga", "लगा", "lagana", "dial",
+        "kardo", "करदो", "hai", "है", "tha", "the", "to", "तो", "bhai", "yaar", "sarvesh", "सर्वेश", "jarvis", "जार्विस")
+    private val yesW = setOf("haan", "han", "ha", "haa", "हाँ", "हां", "हा", "yes", "yeah", "ok", "okay", "theek", "ठीक", "sahi", "सही", "bilkul", "बिल्कुल", "kardo", "करदो", "lagao", "लगाओ", "bhejo", "भेजो", "kar", "कर", "do", "दो", "ji", "जी")
+    private val noW = setOf("nahi", "nahin", "nhi", "na", "नहीं", "नही", "no", "mat", "मत", "ruko", "रुको", "cancel", "रद्द", "galat", "गलत", "band", "बंद")
+    private val ytRx = Regex("(you[ ]*tube|यू[ ]*ट्यूब|यु[ ]*ट्यूब|यूटूब|यू[ ]*टूब)", RegexOption.IGNORE_CASE)
+    private val punct = Regex("[,.!?।]")
+
+    private fun words(t: String): List<String> = t.replace(punct, " ").split(' ').filter { it.isNotBlank() }
+    private fun rest(t: String, extra: Set<String> = emptySet()): String =
+        words(t).filter { it !in fill && it !in extra }.joinToString(" ").trim()
+
+    fun parse(raw: String, lang: String): JSONObject? {
+        val t = ytRx.replace(raw.lowercase().trim(), "youtube")
+        if (t.isEmpty()) return null
+        val hi = lang == "hi"
+        val ok = if (hi) "ठीक है" else "Theek hai"
+
+        // Pehle ka sawaal pending ho ("X ko call lagaun?"): haan / nahi ka jawab yahin sambhalo
+        val pend = Pending.action
+        if (pend != null) {
+            Pending.action = null
+            if (System.currentTimeMillis() - Pending.at < 90000) {
+                val ws = words(t)
+                if (ws.any { it in noW }) return JSONObject().put("say", if (hi) "ठीक है, रद्द कर दिया" else "Theek hai, rad kar diya").put("local", true)
+                if (ws.any { it in yesW }) {
+                    pend.put("confirmed", true)
+                    return JSONObject().put("say", ok).put("actions", JSONArray().put(pend)).put("local", true)
+                }
+            }
+        }
+
+        fun has(vararg w: String) = w.any { t.contains(it) }
+        fun act(type: String) = JSONObject().put("type", type)
+        fun res(vararg a: JSONObject): JSONObject {
+            val arr = JSONArray(); a.forEach { arr.put(it) }
+            return JSONObject().put("say", ok).put("actions", arr).put("local", true)
+        }
+        val digits = Regex("[0-9]+")
+
+        // "X ko message / whatsapp bhejo ...": seedha yahin samjho, Gemini ka intezar nahi (sabse tez)
+        val waW = has("whatsapp", "व्हाट्सएप", "व्हाट्सऐप", "वॉट्सऐप", "व्हाट्सअप")
+        if ((waW || has("message", "msg", "मैसेज", "sms", "एसएमएस")) &&
+            !has("kal", "कल", "parso", "परसों", "baad", "बाद", "baje", "बजे")) {
+            val ws = words(t)
+            val iKo = ws.indexOfFirst { it == "ko" || it == "को" }
+            val verbs = setOf("bhejo", "bhej", "भेजो", "भेज", "likho", "लिखो", "send", "सेंड", "karo", "करो")
+            val iVerb = ws.indexOfFirst { it in verbs }
+            if (iKo > 0 && iVerb > iKo) {
+                val target = ws.subList(0, iKo).filter { it !in fill }.joinToString(" ")
+                var tw = ws.subList(iVerb + 1, ws.size)
+                if (tw.isNotEmpty() && tw[0] in setOf("ki", "कि", "ke", "के", "that")) tw = tw.drop(1)
+                val text = tw.joinToString(" ")
+                if (target.isNotBlank() && text.isNotBlank()) {
+                    return res(act(if (waW) "whatsapp" else "sms").put("target", target).put("text", text))
+                }
+            }
+        }
+
+        if (has("torch", "टॉर्च", "टार्च", "flash", "फ्लैश", "tarch")) {
+            val off = has("off", "band", "बंद", "बन्द", "bujha", "बुझा")
+            return res(act("torch").put("on", !off))
+        }
+        if (has("volume", "वॉल्यूम", "awaaz", "आवाज")) {
+            val n = digits.find(t)?.value?.take(3)?.toIntOrNull()
+            val lvl = n ?: when {
+                has("mute", "बंद", "band") -> 0
+                has("full", "फुल", "max", "badha", "बढ़ा", "zyada", "ज्यादा") -> 100
+                has("kam", "कम", "ghata", "घटा") -> 30
+                else -> 60
+            }
+            return res(act("volume").put("level", lvl.coerceIn(0, 100)))
+        }
+        if (has("timer", "टाइमर")) {
+            val n = digits.find(t)?.value?.toIntOrNull() ?: return null
+            val sec = if (has("second", "sec", "सेकंड")) n else if (has("ghant", "hour", "घंट")) n * 3600 else n * 60
+            return res(act("timer").put("seconds", sec))
+        }
+        if (has("alarm", "अलार्म")) {
+            val m = Regex("([0-9]{1,2})(?:[:.]([0-9]{2}))?").find(t) ?: return null
+            var h = m.groupValues[1].toInt()
+            val mi = m.groupValues[2].toIntOrNull() ?: 0
+            if (has("pm", "shaam", "शाम", "raat", "रात", "dopahar", "दोपहर") && h < 12) h += 12
+            return res(act("alarm").put("hour", h % 24).put("minute", mi))
+        }
+        if (has("battery", "बैटरी")) return res(act("battery"))
+        if (has("kitne baje", "कितने बजे", "time kya", "samay", "समय", "what time", "टाइम क्या")) return res(act("time"))
+        if (has("tarikh", "तारीख", "date kya", "aaj kya din", "आज क्या दिन")) return res(act("date"))
+
+        if (has("screenshot", "स्क्रीनशॉट", "स्क्रीन शॉट")) return res(act("screenshot"))
+        if (has("lock kar", "लॉक कर", "screen lock", "स्क्रीन लॉक", "phone lock")) return res(act("lock"))
+        if (has("screen padh", "स्क्रीन पढ़", "स्क्रीन पढ")) return res(act("read_screen"))
+        if (has("scroll", "स्क्रॉल")) return res(act("scroll").put("dir", if (has("up", "upar", "ऊपर")) "up" else "down"))
+        val w = words(t)
+        if (w.any { it in setOf("tap", "click", "क्लिक", "टैप") }) {
+            val q = rest(t, setOf("tap", "click", "क्लिक", "टैप"))
+            if (q.isNotBlank()) return res(act("click").put("text", q))
+        }
+
+        // Call uthana / kaatna
+        val callW = has("call", "कॉल", "phone", "फोन")
+        if (callW && has("uthao", "utha", "receive", "answer", "उठाओ", "उठा", "रिसीव")) return res(act("answer_call"))
+        if (callW && has("kaato", "kaat", "reject", "disconnect", "काटो", "काट", "end call")) return res(act("end_call"))
+
+        // Gaana / music control
+        if (has("gaana", "gana", "गाना", "music", "म्यूजिक", "song", "गाने") && !t.contains("youtube")) {
+            val cmd = when {
+                has("roko", "rok", "pause", "ruk", "रोको", "रुको", "बंद", "band") -> "pause"
+                has("agla", "next", "अगला", "dusra", "दूसरा") -> "next"
+                has("pichla", "previous", "पिछला") -> "prev"
+                has("chalu", "play", "chalao", "bajao", "चालू", "बजाओ", "चलाओ") -> "play"
+                else -> null
+            }
+            if (cmd != null) return res(act("media").put("cmd", cmd))
+        }
+
+        // YouTube
+        if (t.contains("youtube")) {
+            val q = rest(t, setOf("youtube", "gaana", "गाना"))
+            return if (q.isNotBlank()) res(act("youtube_search").put("query", q)) else res(act("open_app").put("name", "youtube"))
+        }
+
+        // Navigation
+        if (has("navigate", "नेविगेट", "raasta", "रास्ता", "directions", "kaise jaun", "कैसे जाऊं", "route")) {
+            val q = rest(t, setOf("navigate", "नेविगेट", "raasta", "रास्ता", "directions", "route", "kaise", "jaun", "जाऊं", "जाऊँ", "कैसे", "batao", "बताओ", "bata", "बता"))
+            if (q.isNotBlank()) return res(act("navigate").put("place", q))
+        }
+
+        // Web search
+        val searchW = has("search", "सर्च", "dhundo", "dhoondo", "ढूंढो", "ढूँढो", "khojo", "खोजो")
+        val openWd = has("open", "kholo", "khol", "खोलो", "खोल", "ओपन", "launch")
+        if (searchW || (has("google", "गूगल") && !openWd)) {
+            val q = rest(t, setOf("google", "गूगल"))
+            if (q.isNotBlank()) return res(act("web_search").put("query", q))
+        }
+
+        // Settings shortcuts
+        val pg = when {
+            has("wifi", "wi-fi", "वाईफाई", "वाई-फाई", "वाई फाई") -> "wifi"
+            has("bluetooth", "ब्लूटूथ") -> "bluetooth"
+            has("hotspot", "हॉटस्पॉट") -> "hotspot"
+            has("location", "लोकेशन") -> "location"
+            has("airplane", "flight mode", "एयरप्लेन") -> "airplane"
+            else -> null
+        }
+        if (pg != null) return res(act("settings").put("page", pg))
+
+        // Call: lambi baat (message / aage ka kaam) Gemini ko do, sirf chhota "X ko call" yahan
+        if (callW || has("dial")) {
+            val d = t.filter { it.isDigit() || it == '+' }
+            val target = if (d.count { it.isDigit() } >= 5) d else rest(t)
+            if (target.isBlank() || target.split(' ').size > 3) return null
+            if (has("kal", "कल", "parso", "परसों", "baad", "बाद", "baje", "बजे")) return null
+            return res(act("call").put("target", target).put("speaker", true))
+        }
+        if (has("notification", "नोटिफिकेशन")) return res(act("notifications"))
+        if (has("recent", "रिसेंट")) return res(act("recents"))
+        if (t == "home" || has("home screen", "होम")) return res(act("home"))
+        if (has("back", "wapas", "वापस", "peeche", "पीछे")) return res(act("back"))
+
+        val openW = listOf("open", "kholo", "khol", "खोलो", "खोल", "ओपन", "chalu", "चालू", "launch", "chalao", "चलाओ")
+        if (openW.any { t.contains(it) }) {
+            val nm = rest(t)
+            // Lambi baat (jaise "X ka first episode chalao") app ka naam nahi hoti: use Gemini ko do
+            if (nm.isBlank() || nm.split(' ').size > 3) return null
+            return res(act("open_app").put("name", nm))
+        }
+        return null
+    }
+}
+
+=== FILE: ./app/src/main/java/com/nitin/jarvis/JarvisService.kt ===
+package com.nitin.jarvis
+
+import android.app.*
+import android.content.Intent
+import android.os.*
+import android.speech.*
+import android.speech.tts.TextToSpeech
+import org.json.*
+import java.util.Locale
+import android.content.BroadcastReceiver
+import android.content.Context
+import android.content.IntentFilter
+import android.telephony.SmsManager
+import android.telephony.TelephonyManager
+import android.telecom.TelecomManager
+import android.media.AudioManager
+import android.widget.Toast
+
+class JarvisService : Service(), TextToSpeech.OnInitListener {
+    companion object {
+        var log: ((String) -> Unit)? = null
+        // 0 = khali, 1 = sun raha, 2 = soch raha, 3 = bol raha
+        var state: ((Int) -> Unit)? = null
+    }
+
+    private val h = Handler(Looper.getMainLooper())
+    private var sr: SpeechRecognizer? = null
+    private lateinit var tts: TextToSpeech
+    private var commandMode = false
+    private var busy = false
+    private var wake = false
+    private var always = false
+    private var voiceMode = false
+    private var paused = false
+    private var muted = false
+    private var mutedStreams: List<Int> = emptyList()
+    private var lastSaid = ""
+    private var convoUntil = 0L
+    private var errCount = 0
+    private var recLang: String? = null
+    private var ttsReady = false
+    private var pendingTalk = false
+    private val hist = JSONArray()
+    private var autoRunnable: Runnable? = null
+    private var autoAnswering = false
+    private var userAnswered = false
+    private var ringNum: String? = null
+    private val wakeRx = Regex("(sarvesh|sarwesh|servesh|sarvesha|sarvash|सर्वेश|सरवेश|सर्वेस|jarvis|जार्विस)", RegexOption.IGNORE_CASE)
+
+    private fun keepListening() = (wake || always || voiceMode) && !paused
+    private fun st(n: Int) { h.post { state?.invoke(n) } }
+    private fun prefs() = getSharedPreferences("j", MODE_PRIVATE)
+    private fun effLang(): String {
+        val l = prefs().getString("lang", "hi") ?: "hi"
+        return if (l == "hi" && prefs().getBoolean("hiMissing", false)) "hinglish" else l
+    }
+
+    // Sirf zaroori error par popup; baaki sab bas chat-log mein
+    private fun toast(s: String) {
+        h.post {
+            Toast.makeText(this, s, Toast.LENGTH_LONG).show()
+            log?.invoke(s)
+        }
+    }
+    private fun note(s: String) { h.post { log?.invoke(s) } }
+
+    // Hamari apni beep alarm-awaaz par bajti hai, taaki mute karne par bhi sunai de
+    private fun tone(kind: Int, ms: Int) {
+        try { android.media.ToneGenerator(AudioManager.STREAM_ALARM, 60).startTone(kind, ms) } catch (e: Exception) {}
+    }
+    private fun beep() = tone(android.media.ToneGenerator.TONE_PROP_ACK, 160)
+    private fun blip() = tone(android.media.ToneGenerator.TONE_PROP_BEEP, 110)
+
+    // Google ki sunne wali "tun-tun" awaaz band karne ke liye, sirf sunte samay mute
+    private fun setMute(on: Boolean) {
+        if (muted == on) return
+        val am = getSystemService(AUDIO_SERVICE) as AudioManager
+        if (on) {
+            mutedStreams = if (voiceMode) listOf(AudioManager.STREAM_MUSIC, AudioManager.STREAM_SYSTEM, AudioManager.STREAM_NOTIFICATION)
+                           else listOf(AudioManager.STREAM_SYSTEM, AudioManager.STREAM_NOTIFICATION)
+            for (s in mutedStreams) try { am.adjustStreamVolume(s, AudioManager.ADJUST_MUTE, 0) } catch (e: Exception) {}
+        } else {
+            for (s in mutedStreams) try { am.adjustStreamVolume(s, AudioManager.ADJUST_UNMUTE, 0) } catch (e: Exception) {}
+            mutedStreams = emptyList()
+        }
+        muted = on
+    }
+
+    private fun missedMsg(): String = (prefs().getString("msg", "") ?: "").ifBlank {
+        "Namaste, main abhi call nahi utha sakta. Apna message ya kaam bata dijiye, main jaldi wapas call karunga." }
+
+    @Suppress("DEPRECATION")
+    private fun sendSms() {
+        val n = ringNum ?: return
+        try { val sm = SmsManager.getDefault(); sm.sendMultipartTextMessage(n, null, sm.divideMessage(missedMsg()), null, null) } catch (e: Exception) {}
+    }
+
+    private fun unanswered() {
+        autoAnswering = true
+        sendSms()
+        try {
+            (getSystemService(TELECOM_SERVICE) as TelecomManager).acceptRingingCall()
+            val am = getSystemService(AUDIO_SERVICE) as AudioManager
+            @Suppress("DEPRECATION") am.isSpeakerphoneOn = true
+            h.postDelayed({ tts.speak(missedMsg(), TextToSpeech.QUEUE_FLUSH, null, "m") }, 1200)
+            h.postDelayed({ try { (getSystemService(TELECOM_SERVICE) as TelecomManager).endCall() } catch (e: Exception) {} }, 22000)
+        } catch (e: Exception) { autoAnswering = false; autoRunnable = null }
+    }
+
+    private val callRx = object : BroadcastReceiver() {
+        override fun onReceive(c: Context, i: Intent) {
+            when (i.getStringExtra(TelephonyManager.EXTRA_STATE)) {
+                TelephonyManager.EXTRA_STATE_RINGING -> {
+                    i.getStringExtra(TelephonyManager.EXTRA_INCOMING_NUMBER)?.let { ringNum = it }
+                    if (autoRunnable == null) {
+                        userAnswered = false
+                        autoRunnable = Runnable { unanswered() }
+                        h.postDelayed(autoRunnable!!, 20000)
+                    }
+                }
+                TelephonyManager.EXTRA_STATE_OFFHOOK -> if (!autoAnswering) {
+                    autoRunnable?.let { h.removeCallbacks(it) }; autoRunnable = null; userAnswered = true
+                }
+                TelephonyManager.EXTRA_STATE_IDLE -> {
+                    if (!autoAnswering) {
+                        autoRunnable?.let { h.removeCallbacks(it) }
+                        if (autoRunnable != null && !userAnswered) sendSms()
+                    }
+                    autoRunnable = null; autoAnswering = false; ringNum = null; userAnswered = false
+                }
+            }
+        }
+    }
+
+    override fun onBind(i: Intent?): IBinder? = null
+
+    override fun onCreate() {
+        super.onCreate()
+        val ch = "jarvis"
+        (getSystemService(NOTIFICATION_SERVICE) as NotificationManager)
+            .createNotificationChannel(NotificationChannel(ch, "Sarvesh", NotificationManager.IMPORTANCE_LOW))
+        val stopPi = PendingIntent.getService(this, 2, Intent(this, JarvisService::class.java).setAction("STOP"),
+            PendingIntent.FLAG_IMMUTABLE or PendingIntent.FLAG_UPDATE_CURRENT)
+        val stopAct = Notification.Action.Builder(
+            android.graphics.drawable.Icon.createWithResource(this, android.R.drawable.ic_menu_close_clear_cancel), "Band karo", stopPi).build()
+        val n = Notification.Builder(this, ch).setContentTitle("Sarvesh chalu hai").setContentText("Band karne ke liye niche dabao")
+            .setSmallIcon(android.R.drawable.ic_btn_speak_now).addAction(stopAct).build()
+        startForeground(1, n)
+        tts = TextToSpeech(this, this)
+        val f = IntentFilter(TelephonyManager.ACTION_PHONE_STATE_CHANGED)
+        if (Build.VERSION.SDK_INT >= 33) registerReceiver(callRx, f, Context.RECEIVER_EXPORTED) else registerReceiver(callRx, f)
+    }
+
+    override fun onStartCommand(i: Intent?, f: Int, id: Int): Int {
+        wake = prefs().getBoolean("wake", false)
+        always = prefs().getBoolean("always", false)
+        // Pehla jawab jaldi aaye: Gemini se connection pehle se bana lo
+        val k = prefs().getString("key", "") ?: ""
+        if (k.isNotBlank()) Thread { Brain.warm(k) }.start()
+        when (i?.action) {
+            "STOP" -> {
+                killRec(); setMute(false); st(0)
+                stopForeground(STOP_FOREGROUND_REMOVE); stopSelf()
+                return START_NOT_STICKY
+            }
+            "VOICE_ON" -> {
+                voiceMode = true; commandMode = false; errCount = 0; paused = false
+                if (ttsReady) { busy = false; listen() } else pendingTalk = true
+            }
+            "VOICE_OFF" -> {
+                voiceMode = false; pendingTalk = false
+                sr?.cancel(); st(0)
+                if (keepListening() && ttsReady) listen() else setMute(false)
+            }
+            "TALK" -> {
+                commandMode = true; errCount = 0; paused = false
+                if (ttsReady) listen() else pendingTalk = true
+            }
+            "TEXT" -> {
+                val q = i.getStringExtra("q") ?: ""
+                if (q.isNotBlank() && !busy) ask(q)
+            }
+            else -> { errCount = 0; paused = false; if (keepListening() && ttsReady) listen() }
+        }
+        return START_STICKY
+    }
+
+    // Wahi awaaz jo app ke chat mein chunte ho: chuni hui, nahi to sabse achhi quality wali
+    private fun voiceFor(lg: String): android.speech.tts.Voice? {
+        val want = if (lg == "hi") "hi" else "en"
+        return try {
+            val vs = (tts.voices ?: emptySet<android.speech.tts.Voice>()).filter { it.locale.language == want }
+                .sortedWith(compareByDescending<android.speech.tts.Voice> { it.quality }.thenBy { it.name })
+            val saved = prefs().getString("voice_$lg", null)
+            vs.firstOrNull { it.name == saved } ?: vs.firstOrNull()
+        } catch (e: Exception) { null }
+    }
+
+    private fun applyVoice() {
+        val lg = prefs().getString("lang", "hi") ?: "hi"
+        val want = if (lg == "hi") Locale("hi", "IN") else Locale("en", "IN")
+        val r = tts.setLanguage(want)
+        val missing = r == TextToSpeech.LANG_MISSING_DATA || r == TextToSpeech.LANG_NOT_SUPPORTED
+        prefs().edit().putBoolean("hiMissing", lg == "hi" && missing).apply()
+        if (missing) {
+            if (tts.setLanguage(Locale("en", "IN")) < TextToSpeech.LANG_AVAILABLE) tts.setLanguage(Locale.US)
+        } else {
+            try { voiceFor(lg)?.let { tts.voice = it } } catch (e: Exception) {}
+        }
+        tts.setSpeechRate(prefs().getFloat("rate", 0.8f))
+        tts.setPitch(1.0f)
+    }
+
+    override fun onInit(s: Int) {
+        applyVoice()
+        ttsReady = true
+        if (pendingTalk || keepListening()) { pendingTalk = false; listen() }
+    }
+
+    // fast = kaam ho gaya (sirf beep), turant dobara sunna shuru; warna bolne ke baad thoda ruk kar
+    private fun resume(fast: Boolean = false) {
+        convoUntil = System.currentTimeMillis() + 20000
+        if (keepListening()) { st(1); h.postDelayed({ listen() }, if (fast) 100L else 350L) } else { setMute(false); st(0) }
+    }
+
+    private fun say(t: String, after: () -> Unit = { resume() }) {
+        sr?.cancel()
+        setMute(false)
+        lastSaid = t
+        st(3)
+        applyVoice()
+        tts.setOnUtteranceProgressListener(object : android.speech.tts.UtteranceProgressListener() {
+            override fun onStart(u: String?) {}
+            override fun onError(u: String?) { h.post(after) }
+            override fun onDone(u: String?) { h.post(after) }
+        })
+        val r = tts.speak(t, TextToSpeech.QUEUE_FLUSH, null, "u")
+        if (r != TextToSpeech.SUCCESS) toast("Voice output fail hui")
+    }
+
+    private fun killRec() {
+        try { sr?.destroy() } catch (e: Exception) {}
+        sr = null
+    }
+
+    // Ek hi recognizer baar-baar istemal hota hai (har baar naya banane se der lagti thi)
+    private val recListener = object : RecognitionListener {
+        override fun onResults(r: Bundle?) {
+            errCount = 0
+            val list = r?.getStringArrayList(SpeechRecognizer.RESULTS_RECOGNITION) ?: arrayListOf()
+            val t = list.firstOrNull { wakeRx.containsMatchIn(it) } ?: list.firstOrNull() ?: ""
+            handle(t)
+        }
+        override fun onError(e: Int) {
+            // 6/7 = bas chup raha, normal. 11/8/5 = mic kisi aur ke paas ya service dis-connect
+            if (e != 6 && e != 7) {
+                errCount++
+                if (errCount <= 2) note("\u26A0 Mic dikkat ($e), dobara koshish kar raha hoon")
+                if (e == 11 || e == 5 || e == 8 || e == 12 || e == 13) killRec()
+                // Mic kisi aur app (screen recorder / dusra assistant) ke paas hai: bar-bar koshish karke tun-tun mat bajao
+                if (errCount >= 6) {
+                    paused = true; commandMode = false
+                    setMute(false); st(0)
+                    note("\u26A0 Mic busy hai. Screen recorder ya dusra assistant band karo, phir \uD83C\uDFA7 ya START dobara dabao.")
+                    return
+                }
+            }
+            if (e == 12 || e == 13) recLang = "en-IN"
+            if (keepListening()) {
+                var d = if (e == SpeechRecognizer.ERROR_RECOGNIZER_BUSY) 1500L else 300L
+                if (e == 11 || e == 5 || e == 12 || e == 13) d = minOf(4000L, 900L * maxOf(1, errCount))
+                h.postDelayed({ if (!busy) { commandMode = commandMode && e == 7; listen() } }, d)
+            } else {
+                commandMode = false
+                setMute(false); st(0)
+                if (e == 6 || e == 7) note("Kuch suna nahi, BOLO dobara dabao")
+            }
+        }
+        override fun onReadyForSpeech(p: Bundle?) {}
+        override fun onBeginningOfSpeech() { errCount = 0; if (voiceMode || commandMode) blip() }
+        override fun onRmsChanged(v: Float) {}
+        override fun onBufferReceived(b: ByteArray?) {}
+        override fun onEndOfSpeech() {}
+        override fun onPartialResults(p: Bundle?) {}
+        override fun onEvent(t: Int, p: Bundle?) {}
+    }
+
+    private fun listen() {
+        if (busy || paused) return
+        h.post {
+            st(1)
+            setMute(true)
+            if (sr != null) { try { sr?.cancel() } catch (e: Exception) { killRec() } }
+            if (sr == null) {
+                sr = SpeechRecognizer.createSpeechRecognizer(this)
+                sr?.setRecognitionListener(recListener)
+            }
+            val code = recLang ?: (if (prefs().getString("lang", "hi") == "en") "en-IN" else "hi-IN")
+            try {
+                sr?.startListening(Intent(RecognizerIntent.ACTION_RECOGNIZE_SPEECH)
+                    .putExtra(RecognizerIntent.EXTRA_LANGUAGE_MODEL, RecognizerIntent.LANGUAGE_MODEL_FREE_FORM)
+                    .putExtra(RecognizerIntent.EXTRA_LANGUAGE, code)
+                    .putExtra(RecognizerIntent.EXTRA_CALLING_PACKAGE, packageName)
+                    .putExtra(RecognizerIntent.EXTRA_SPEECH_INPUT_COMPLETE_SILENCE_LENGTH_MILLIS, 1000L)
+                    .putExtra(RecognizerIntent.EXTRA_SPEECH_INPUT_POSSIBLY_COMPLETE_SILENCE_LENGTH_MILLIS, 800L)
+                    .putExtra(RecognizerIntent.EXTRA_MAX_RESULTS, 3))
+            } catch (e: Exception) {
+                killRec()
+                h.postDelayed({ listen() }, 800)
+            }
+        }
+    }
+
+    private fun handle(text: String) {
+        if (text.isBlank()) { if (keepListening()) listen(); return }
+        // Apni hi awaaz ko dobara sun liya to ignore karo
+        if (lastSaid.isNotBlank() && text.trim().equals(lastSaid.trim(), true)) { lastSaid = ""; if (keepListening()) listen(); return }
+        if (commandMode) { commandMode = false; ask(text); return }
+        // Voice mode / hamesha sunna / baatcheet chal rahi ho: wake word zaroori nahi
+        if (voiceMode || always || System.currentTimeMillis() < convoUntil) {
+            val w = wakeRx.find(text)
+            val q = if (w != null && w.range.first <= 2) text.substring(w.range.last + 1).trim(' ', ',', '.', '!') else text.trim()
+            if (q.length > 1) ask(q)
+            else if (w != null) say(if (effLang() == "hi") "जी, बोलिए" else "Ji, boliye")
+            else if (keepListening()) listen()
+            return
+        }
+        val m = wakeRx.find(text)
+        if (m == null) { if (keepListening()) listen(); return }
+        wakeScreen()
+        val rest = text.substring(m.range.last + 1).trim(' ', ',', '.', '!')
+        if (rest.length > 1) ask(rest) else { commandMode = true; say(if (effLang() == "hi") "जी, बोलिए" else "Ji, boliye") }
+    }
+
+    private fun wakeScreen() {
+        val pm = getSystemService(POWER_SERVICE) as PowerManager
+        @Suppress("DEPRECATION")
+        val wl = pm.newWakeLock(PowerManager.SCREEN_BRIGHT_WAKE_LOCK or PowerManager.ACQUIRE_CAUSES_WAKEUP, "sarvesh:wake")
+        wl.acquire(10000)
+    }
+
+    private fun ask(q: String) {
+        busy = true
+        st(2)
+        val lg = effLang()
+        val key = prefs().getString("key", "") ?: ""
+        Thread {
+            val out = Local.parse(q, lg) ?: try { Brain.ask(key, hist, q, lg) { toast(it) } }
+                catch (e: Exception) { toast("Error: ${e.message}"); JSONObject().put("say", "Kuch gadbad ho gayi.") }
+            h.post {
+                val results = ArrayList<String>()
+                val acts = out.optJSONArray("actions")
+                if (acts != null && acts.length() > 0) wakeScreen()
+                if (acts != null) for (i in 0 until acts.length()) results.add(Actions.run(this, acts.getJSONObject(i), lg))
+                results.filter { it.startsWith("!") }.forEach { note("\u26A0 " + it.substring(1)) }
+                val okSay = if (lg == "hi") "ठीक है" else "Ho gaya"
+                val sayText = Actions.sayFor(results, out.optString("say", okSay))
+                val det = out.optString("detail")
+                if (det.isNotBlank()) note("\uD83D\uDCD6 " + det)
+                if (!out.optBoolean("local")) {
+                    val keep = JSONObject(out.toString()); keep.remove("detail")
+                    hist.put(JSONObject().put("role", "user").put("content", q))
+                    hist.put(JSONObject().put("role", "assistant").put("content", keep.toString()))
+                }
+                busy = false
+                // Kaam ho gaya to bolna nahi, bas ek halki beep. Jawab / sawaal / galti / jaankari ho tabhi bolo.
+                val quiet = results.isNotEmpty() && results.all { it == "ok" }
+                if (quiet) { beep(); resume(true) }
+                else { note("Sarvesh: $sayText"); say(Brain.spoken(sayText)) }
+            }
+        }.start()
+    }
+
+    override fun onDestroy() {
+        try { unregisterReceiver(callRx) } catch (e: Exception) {}
+        setMute(false); st(0); killRec(); tts.shutdown(); super.onDestroy()
+    }
+}
+
