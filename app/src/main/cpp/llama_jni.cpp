@@ -75,10 +75,10 @@ Java_com_nitin_jarvis_LlamaCppEngine_nativeGenerate(
     llama_memory_clear(llama_get_memory(handle->context), true);
 
     const std::string prompt_text =
-        "<|im_start|>system\\nYou are Sarvesh, a helpful Hindi and English AI assistant. "
+        "<|im_start|>system\nYou are Sarvesh, a helpful Hindi and English AI assistant. "
         "Answer accurately, explain clearly, and never claim to perform an action you cannot perform."
-        "<|im_end|>\\n<|im_start|>user\\n" + user_text +
-        "<|im_end|>\\n<|im_start|>assistant\\n";
+        "<|im_end|>\n<|im_start|>user\n" + user_text +
+        "<|im_end|>\n<|im_start|>assistant\n";
 
     const int32_t token_capacity = static_cast<int32_t>(prompt_text.size()) + 16;
     std::vector<llama_token> tokens(static_cast<size_t>(token_capacity));
