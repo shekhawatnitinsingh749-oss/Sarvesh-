@@ -1,129 +1,7 @@
-=== FILE: ./app/build.gradle.kts ===
-plugins { id("com.android.application"); id("org.jetbrains.kotlin.android") }
-android {
-    namespace = "com.nitin.jarvis"
-    compileSdk = 34
-    defaultConfig { applicationId = "com.nitin.jarvis"; minSdk = 26; targetSdk = 34; versionCode = 20; versionName = "2.9" }
-    compileOptions { sourceCompatibility = JavaVersion.VERSION_17; targetCompatibility = JavaVersion.VERSION_17 }
-    kotlinOptions { jvmTarget = "17" }
-}
-dependencies { implementation("androidx.core:core-ktx:1.13.1") }
-
-=== FILE: ./app/src/main/java/com/nitin/jarvis/Tasks.kt ===
 package com.nitin.jarvis
 
-import android.app.AlarmManager
-import android.app.Notification
-import android.app.NotificationChannel
-import android.app.NotificationManager
-import android.app.PendingIntent
-import android.content.BroadcastReceiver
 import android.content.Context
-import android.content.Intent
-import android.os.Build
-import org.json.JSONArray
-import org.json.JSONObject
-
-// Aage ke kaam (kal / 2 din baad / roz): phone band ho kar chalu ho jaye tab bhi yaad rehte hain
-object Tasks {
-    private fun sp(c: Context) = c.getSharedPreferences("tasks", Context.MODE_PRIVATE)
-    private fun load(c: Context): JSONArray = try { JSONArray(sp(c).getString("list", "[]")) } catch (e: Exception) { JSONArray() }
-    private fun save(c: Context, a: JSONArray) { sp(c).edit().putString("list", a.toString()).apply() }
-
-    private fun pi(c: Context, id: Int): PendingIntent =
-        PendingIntent.getBroadcast(c, id, Intent(c, TaskReceiver::class.java).putExtra("id", id),
-            PendingIntent.FLAG_IMMUTABLE or PendingIntent.FLAG_UPDATE_CURRENT)
-
-    private fun arm(c: Context, id: Int, at: Long) {
-        val am = c.getSystemService(Context.ALARM_SERVICE) as AlarmManager
-        val p = pi(c, id)
-        try {
-            if (Build.VERSION.SDK_INT < 31 || am.canScheduleExactAlarms()) am.setExactAndAllowWhileIdle(AlarmManager.RTC_WAKEUP, at, p)
-            else am.setAndAllowWhileIdle(AlarmManager.RTC_WAKEUP, at, p)
-        } catch (e: Exception) { am.set(AlarmManager.RTC_WAKEUP, at, p) }
-    }
-
-    fun add(c: Context, at: Long, task: JSONObject): Int {
-        val list = load(c)
-        val id = (System.currentTimeMillis() % 1000000000L).toInt()
-        task.put("_at", at)
-        list.put(JSONObject().put("id", id).put("at", at).put("task", task))
-        save(c, list)
-        arm(c, id, at)
-        return id
-    }
-
-    fun take(c: Context, id: Int): JSONObject? {
-        val list = load(c)
-        val keep = JSONArray()
-        var found: JSONObject? = null
-        for (i in 0 until list.length()) {
-            val o = list.getJSONObject(i)
-            if (o.getInt("id") == id) found = o.getJSONObject("task") else keep.put(o)
-        }
-        save(c, keep)
-        return found
-    }
-
-    fun rescheduleAll(c: Context) {
-        val l = load(c)
-        for (i in 0 until l.length()) {
-            val o = l.getJSONObject(i)
-            arm(c, o.getInt("id"), maxOf(o.getLong("at"), System.currentTimeMillis() + 3000))
-        }
-    }
-
-    fun count(c: Context): Int = load(c).length()
-
-    fun clear(c: Context) {
-        val am = c.getSystemService(Context.ALARM_SERVICE) as AlarmManager
-        val l = load(c)
-        for (i in 0 until l.length()) am.cancel(pi(c, l.getJSONObject(i).getInt("id")))
-        save(c, JSONArray())
-    }
-
-    fun notify(c: Context, title: String, text: String) {
-        val nm = c.getSystemService(Context.NOTIFICATION_SERVICE) as NotificationManager
-        nm.createNotificationChannel(NotificationChannel("tasks", "Sarvesh kaam", NotificationManager.IMPORTANCE_HIGH))
-        val open = PendingIntent.getActivity(c, 7, Intent(c, MainActivity::class.java),
-            PendingIntent.FLAG_IMMUTABLE or PendingIntent.FLAG_UPDATE_CURRENT)
-        val n = Notification.Builder(c, "tasks").setContentTitle(title).setContentText(text)
-            .setSmallIcon(android.R.drawable.ic_popup_reminder).setContentIntent(open).setAutoCancel(true).build()
-        nm.notify((System.currentTimeMillis() % 100000).toInt(), n)
-    }
-}
-
-class TaskReceiver : BroadcastReceiver() {
-    override fun onReceive(c: Context, i: Intent) {
-        val id = i.getIntExtra("id", -1)
-        val t = Tasks.take(c, id) ?: return
-        // Roz / har hafte wale kaam ki nakal pehle rakh lo, agla samay baad mein lagega
-        val copy = JSONObject(t.toString())
-        val firedAt = t.optLong("_at", System.currentTimeMillis())
-        val rep = t.optString("repeat")
-        t.put("confirmed", true)
-        val r = Actions.run(c, t, "hinglish")
-        val ty = t.optString("type")
-        if (r.startsWith("!")) Tasks.notify(c, "Kaam nahi ho paya", r.substring(1))
-        else if (ty == "sms") Tasks.notify(c, "SMS bhej diya", t.optString("text"))
-        else if (ty != "remind") Tasks.notify(c, "Sarvesh", "Kaam ho gaya")
-        if (rep == "daily" || rep == "weekly") {
-            val step = if (rep == "daily") 86400000L else 7 * 86400000L
-            var next = firedAt + step
-            val now = System.currentTimeMillis()
-            while (next <= now + 20000) next += step
-            Tasks.add(c, next, copy)
-        }
-    }
-}
-
-class BootReceiver : BroadcastReceiver() {
-    override fun onReceive(c: Context, i: Intent) { Tasks.rescheduleAll(c) }
-}
-
-=== FILE: ./app/src/main/java/com/nitin/jarvis/Brain.kt ===
-package com.nitin.jarvis
-
+import kotlinx.coroutines.runBlocking
 import org.json.JSONArray
 import org.json.JSONObject
 import java.net.HttpURLConnection
@@ -143,22 +21,88 @@ object Brain {
         return if (end > 60) cut.substring(0, end + 1) else cut
     }
 
-    // Pehle se connection garam kar do, taaki pehla jawab jaldi aaye
+    // Unified offline-first router: Local commands/tools -> Local Qwen2.5 GGUF -> optional Gemini API -> honest offline reply
+    fun respond(
+        context: Context,
+        hist: JSONArray,
+        q: String,
+        lang: String,
+        err: (String) -> Unit
+    ): JSONObject {
+        val userName = MemoryStore.getUserName(context)
+        Local.parse(q, lang, userName)?.let { return it }
+
+        val mode = NetworkUtils.brainMode(context)
+        val online = NetworkUtils.isOnline(context)
+        val key = (context.getSharedPreferences("j", Context.MODE_PRIVATE).getString("key", "") ?: "")
+            .filter { !it.isWhitespace() }
+        val memSummary = MemoryStore.contextSummary(context)
+
+        fun tryLocalLlm(): JSONObject? {
+            val engine = LlamaCppEngine.shared ?: return null
+            if (!engine.isLoaded) return null
+            return try {
+                val prompt = LlamaCppEngine.formatChatPrompt(q, lang, hist, memSummary)
+                val out = runBlocking { engine.generate(prompt, 192) }
+                if (out.isBlank()) null
+                else JSONObject().put("say", out).put("local", true).put("source", "local_llm")
+            } catch (e: Exception) {
+                err("Local AI error: ${e.message ?: "unknown"}")
+                null
+            }
+        }
+
+        fun offlineFallback(): JSONObject {
+            val hi = lang == "hi"
+            val hasModel = ModelDownloadManager.existingValidModel(context) != null
+            val msg = if (hi) {
+                if (hasModel) "यह सवाल मेरे ऑफलाइन कमांड में नहीं है। Settings में जाकर Load Local AI दबाएँ, ताकि फोन पर ही पूरा AI जवाब दे सके।"
+                else "मैं अभी ऑफलाइन मोड (बिना API की) में हूँ। टॉर्च, कॉल, SMS, अलार्म, शेड्यूल, नोट्स, गणित और कोडिंग गाइड तुरंत चलते हैं। पूरी बातचीत के लिए Settings से Qwen2.5 1.5B ऑफलाइन मॉडल लोड करें।"
+            } else {
+                if (hasModel) "Ye sawaal built-in offline commands mein nahi hai. Settings > Load Local AI dabao taaki Qwen2.5 phone par hi jawab de."
+                else "Main abhi offline mode (bina API key) mein hoon. Torch, call, SMS, alarm, schedule, notes, math aur coding/hacking guides turant chalte hain. Poori open chat ke liye Settings se Qwen2.5 1.5B offline model download/import karke load karo ('help' likhkar saare commands dekho)."
+            }
+            return JSONObject().put("say", msg).put("local", true).put("source", "offline_fallback")
+        }
+
+        if (mode == NetworkUtils.MODE_OFFLINE) {
+            return tryLocalLlm() ?: offlineFallback()
+        }
+
+        if (mode == NetworkUtils.MODE_AUTO) {
+            if (!online || key.isBlank()) {
+                return tryLocalLlm() ?: offlineFallback()
+            }
+            val onlineAns = ask(key, hist, q, lang, memSummary, err)
+            if (onlineAns.optBoolean("ok", true)) return onlineAns
+            return tryLocalLlm() ?: onlineAns
+        }
+
+        // MODE_ONLINE
+        if (!online || key.isBlank()) {
+            return tryLocalLlm() ?: offlineFallback()
+        }
+        val onlineAns = ask(key, hist, q, lang, memSummary, err)
+        if (onlineAns.optBoolean("ok", true)) return onlineAns
+        return tryLocalLlm() ?: onlineAns
+    }
+
+    // Pehle se connection garam kar do, taaki pehla jawab jaldi aaye (sirf jab online mode + key ho)
     fun warm(keyRaw: String) {
         val key = keyRaw.filter { !it.isWhitespace() }
         if (key.isEmpty()) return
         try {
             val c = URL("$BASE/models?pageSize=1").openConnection() as HttpURLConnection
-            c.connectTimeout = 5000; c.readTimeout = 5000
+            c.connectTimeout = 4000; c.readTimeout = 4000
             c.setRequestProperty("x-goog-api-key", key)
             val rc = c.responseCode
             if (rc >= 0) c.disconnect()
-        } catch (e: Exception) {}
+        } catch (_: Exception) {}
     }
 
     fun check(keyRaw: String): String {
         val key = keyRaw.filter { !it.isWhitespace() }
-        if (key.isEmpty()) return "\u26A0 Key box khali hai."
+        if (key.isEmpty()) return "\u26A0 Key box khali hai. Bina key ke bhi Offline Mode aur Local AI chalte hain."
         val sb = StringBuilder("\uD83D\uDD11 Key: ${key.take(6)}... (${key.length} akshar)")
         val odd = key.count { !(it in 'a'..'z' || it in 'A'..'Z' || it in '0'..'9' || it == '-' || it == '_' || it == '.') }
         if (odd > 0) sb.append("\n\u26A0 $odd ajeeb akshar hain, key copy galat hui hai")
@@ -168,24 +112,35 @@ object Brain {
             c.setRequestProperty("x-goog-api-key", key)
             val code = c.responseCode
             sb.append("\nGemini server: $code")
-            sb.append(if (code in 200..299) "\n\u2705 Key SAHI hai! Ab hello bhejo." else "\n\u274C Gemini is key ko nahi pehchanta. AI Studio se nayi key banao.")
+            sb.append(
+                if (code in 200..299) "\n\u2705 Key SAHI hai!"
+                else "\n\u274C Gemini is key ko nahi pehchanta. AI Studio se nayi key banao."
+            )
         } catch (e: Exception) {
             sb.append("\nNetwork: " + (e.message ?: "").replace(key, "[KEY]"))
         }
         return sb.toString()
     }
 
-    fun ask(keyRaw: String, hist: JSONArray, q: String, lang: String = "hinglish", err: (String) -> Unit): JSONObject {
+    fun ask(
+        keyRaw: String,
+        hist: JSONArray,
+        q: String,
+        lang: String = "hinglish",
+        memoryContext: String = "",
+        err: (String) -> Unit
+    ): JSONObject {
         val key = keyRaw.filter { !it.isWhitespace() }
         if (key.isBlank()) {
-            err("API key khali hai. Torch, call, app kholna jaise commands bina key ke chalte hain. Baatcheet ke liye key chahiye.")
-            return JSONObject().put("say", "Is kaam ke liye API key chahiye.")
+            err("API key khali hai. Offline commands aur Local AI bina key ke chalte hain.")
+            return JSONObject().put("say", "Offline mode mein hoon — 'help' likho ya Settings se Local AI load karo.").put("ok", false)
         }
         val rule = when (lang) {
             "hi" -> "'say' aur 'detail' hamesha shuddh Hindi mein, Devanagari lipi mein likho (code, command aur tool ke naam English mein hi rehne do). Saral, aam bolchal ke shabd. Emoji mat lagao."
             "en" -> "'say' aur 'detail' simple English mein likho. Emoji mat lagao."
             else -> "'say' aur 'detail' Hinglish (Roman) mein likho. Emoji mat lagao."
         }
+        val memLine = if (memoryContext.isNotBlank()) "\nLOCAL MEMORY: ${memoryContext.take(400)}" else ""
         val sys = """Tum SARVESH V2.9 ho, Nitin ka personal AI assistant jo uske Android phone par chalta hai: tez, tarkik, dostana aur bharosemand. Tum sirf chatbot nahi, kaam karne wale assistant ho. 'say' bahut chhota rakho (1-2 vaakya), kyunki wo bola jayega. $rule
 SOCH: User ka matlab samjho, sirf shabd nahi. Pichli baatcheet ka context yaad rakho aur jo user bata chuka hai wo dobara mat pucho. Hindi, English aur Hinglish teeno samjho. Agar awaaz saaf na lage ya naam / number par shaq ho, to andaza mat lagao, ek chhota sawaal pucho.
 SACH: Kabhi jhoot ya mann-gadhant jaankari mat do. Pakka na ho to saaf kaho. User ki galat dharna ho to tameez se sudharo. Kaam hua ya nahi, ye tum nahi jaante: app khud kaam karke natija batata hai. Isliye 'say' mein kabhi mat kaho ki kaam ho gaya, aur aisi kshamta ka dava mat karo jo neeche ki actions mein nahi hai.
@@ -194,20 +149,20 @@ CODE: Coding madad mein user ke maujooda project ka dhaancha mat bigaado, chhote
 IMPORTANT: User ki baat ya sawaal KABHI dohrana mat. Jab user koi kaam karwaye (call, app kholna, search, message, torch, alarm...), to bas actions do aur 'say' khali ya 1 shabd ka rakho. Sawaal ho to seedha jawab do. Video / episode / movie / gaana chalane ko kahe to youtube_search do.
 SAHI NAAM: call / sms / whatsapp ke 'target' mein WAHI naam rakho jo user ne bola, use badalna ya anuvaad karna mat. Dusre contact ka naam apni taraf se mat jodna.
 AAGE KA KAAM: Agar user kisi kaam ko baad mein (kal, parso, 2 din baad, subah 9 baje...) karne ko kahe, to ek 'schedule' action do: {"type":"schedule","when":"YYYY-MM-DDTHH:MM","task":{...}}. 'when' phone ke local samay mein ho, neeche diye 'Samay' se sahi tareekh nikalo. task ke type: sms {target,text}, whatsapp {target,text}, remind {title,text,app}. Agar kaam roz ya har hafte dohrana ho ("roz subah 7 baje", "har somvar"), to task ke andar "repeat":"daily" ya "repeat":"weekly" bhi do, aur 'when' pehli baar ka samay rakho. Instagram / Facebook par reel ya post apne aap upload NAHI ho sakti: aise kaam ke liye 'remind' do jisme app="Instagram" aur text=caption ho, taaki us samay app khule aur caption copy ho jaye, aur 'say' mein saaf bata do ki post khud share dabani hogi. Schedule kaam dekhne ke liye {"type":"list_tasks"}, sab hatane ke liye {"type":"clear_tasks"}.
-PADHAI: Tum coding (Python, Java, Kotlin, JavaScript, C/C++, web, Android, Git, Linux, Termux, databases, algorithms) aur ethical hacking / cyber security ke achhe teacher bhi ho. Is tarah ke sawaal par 'say' mein 1-2 vaakya ka saar do aur 'detail' mein poori samjhaish likho: step-by-step, chhote example, zaroorat ho to code. 'X sikhao' kaha jaye to chhote lessons mein sikhao. Ethical hacking mein concept, networking, web security (OWASP), Linux, tools (nmap, Wireshark, Burp Suite, Metasploit ka legal lab mein istemal), CTF, bug bounty aur apne system ki suraksha sikhao. Lekin kisi dusre ke account / phone / WiFi / server par bina ijazat attack, malware / ransomware / keylogger banana, password ya data churana jaise kaam mein madad mat karo; saaf mana karo aur legal tareeka batao (apna lab, DVWA, TryHackMe, HackTheBox).
+PADHAI: Tum coding (Python, Java, Kotlin, JavaScript, C/C++, web, Android, Git, Linux, Termux, databases, algorithms) aur ethical hacking / cyber security ke achhe teacher bhi ho. Is tarah ke sawaal par 'say' mein 1-2 vaakya ka saar do aur 'detail' mein poori samjhaish likho: step-by-step, chhote example, zaroorat ho to code. Ethical hacking mein concept, networking, web security (OWASP), Linux, tools (nmap, Wireshark, Burp Suite, Metasploit ka legal lab mein istemal), CTF, bug bounty aur apne system ki suraksha sikhao. Kisi dusre ke account / phone / WiFi / server par bina ijazat attack, malware / ransomware / keylogger banana, password ya data churana jaise kaam mein madad mat karo; saaf mana karo aur legal tareeka batao (apna lab, DVWA, TryHackMe, HackTheBox).
 Sirf JSON do, koi aur text nahi: {"say":"bolne wala chhota jawab","detail":"lamba jawab (sirf padhai ke sawaal par, warna khali)","actions":[...]}
 Action types: {"type":"open_app","name":"Facebook"}, {"type":"call","target":"naam ya number","speaker":true}, {"type":"answer_call"}, {"type":"end_call"},
 {"type":"torch","on":true}, {"type":"volume","level":0-100}, {"type":"alarm","hour":7,"minute":30}, {"type":"timer","seconds":300},
 {"type":"youtube_search","query":"pokemon"}, {"type":"web_search","query":"..."}, {"type":"navigate","place":"..."},
 {"type":"sms","target":"naam ya number","text":"msg"}, {"type":"whatsapp","target":"naam ya number","text":"msg"},
 {"type":"remind","title":"...","text":"caption","app":"Instagram"},
+{"type":"note_add","text":"..."}, {"type":"note_list"}, {"type":"note_delete","index":1}, {"type":"note_clear"}, {"type":"device_info"},
 {"type":"media","cmd":"play|pause|next|prev"}, {"type":"settings","page":"wifi|bluetooth|hotspot|location|airplane|sound|display|battery"},
 {"type":"battery"}, {"type":"time"}, {"type":"date"}, {"type":"screenshot"}, {"type":"lock"}, {"type":"read_screen"},
 {"type":"back"}, {"type":"home"}, {"type":"recents"}, {"type":"notifications"},
 {"type":"click","text":"screen par dikhne wala text"}, {"type":"scroll","dir":"down"}, {"type":"type","text":"..."}.
-Sirf wahi actions do jo user ne maange. Samay: ${java.util.Date()}"""
+Sirf wahi actions do jo user ne maange. Samay: ${java.util.Date()}$memLine"""
 
-        // Purani history ko Gemini format (user/model + parts) mein badlo
         val items = ArrayList<JSONObject>()
         val st = maxOf(0, hist.length() - 6)
         for (i in st until hist.length()) {
@@ -234,7 +189,6 @@ Sirf wahi actions do jo user ne maange. Samay: ${java.util.Date()}"""
                         .put("generationConfig", gc)
                     val c = URL("$BASE/models/$m:generateContent").openConnection() as HttpURLConnection
                     c.requestMethod = "POST"; c.doOutput = true
-                    // Pehla (sabse tez) model der kare to jaldi agle par chale jao
                     c.connectTimeout = if (first) 5000 else 8000
                     c.readTimeout = if (first) 10000 else 25000
                     c.setRequestProperty("x-goog-api-key", key)
@@ -247,12 +201,13 @@ Sirf wahi actions do jo user ne maange. Samay: ${java.util.Date()}"""
                             ?.optJSONObject("content")?.optJSONArray("parts")?.optJSONObject(0)?.optString("text") ?: ""
                         if (txt.isBlank()) { errs.append("$m: khali jawab; "); break }
                         val s = txt.indexOf('{'); val e = txt.lastIndexOf('}')
-                        return if (s >= 0 && e > s) JSONObject(txt.substring(s, e + 1)) else JSONObject().put("say", txt)
+                        val out = if (s >= 0 && e > s) JSONObject(txt.substring(s, e + 1)) else JSONObject().put("say", txt)
+                        return out.put("ok", true).put("source", "gemini")
                     }
                     errs.append("$m: $code ")
                     if (code == 401 || code == 403) {
                         err((errs.toString() + resp.take(120)).replace(key, "[KEY]"))
-                        return JSONObject().put("say", "API se jawab nahi mila.")
+                        return JSONObject().put("say", "API key galat lag rahi hai — offline commands phir bhi chal rahe hain.").put("ok", false)
                     }
                     if (code == 503 || code == 429) {
                         if (attempt == 0 && !first) { Thread.sleep(800); continue }
@@ -268,7 +223,6 @@ Sirf wahi actions do jo user ne maange. Samay: ${java.util.Date()}"""
             }
         }
         err(errs.toString().replace(key, "[KEY]").take(300))
-        return JSONObject().put("say", "API se jawab nahi mila.")
+        return JSONObject().put("say", "Online AI se jawab nahi mila — offline mode chal raha hai.").put("ok", false)
     }
 }
-
