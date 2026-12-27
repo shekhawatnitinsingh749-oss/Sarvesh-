@@ -904,25 +904,82 @@ object Actions {
                         )
                     }
                 }
+                "task_box" -> {
+                    launch(c, Intent(c, TaskBoxActivity::class.java))
+                    "=" + m("Task Box aur Daily Streaks dashboard khol diya! (${StreakPilot.formatSummary(c)})", "टास्क बॉक्स खोल दिया!")
+                }
+                "sidebar_on" -> {
+                    if (!Settings.canDrawOverlays(c)) {
+                        launch(c, Intent(Settings.ACTION_MANAGE_OVERLAY_PERMISSION, Uri.parse("package:${c.packageName}")))
+                        "=" + m("Floating Sidebar ke liye 'Display over other apps' allow karo, phir dubara 'sidebar on' kaho!", "साइडबार के लिए Overlay परमिशन चालू कीजिए!")
+                    } else if (FloatingSidebarService.start(c)) {
+                        "=" + m("Sarvesh Floating Edge Sidebar chalu ho gaya! Ab kisi bhi app par side mein dikhega.", "फ्लोटिंग साइडबार चालू हो गया!")
+                    } else {
+                        "!" + m("Sidebar start nahi ho paya.", "साइडबार शुरू नहीं हो पाया।")
+                    }
+                }
+                "sidebar_off" -> {
+                    FloatingSidebarService.stop(c)
+                    "=" + m("Floating Sidebar band kar diya.", "फ्लोटिंग साइडबार बंद कर दिया।")
+                }
+                "streak_play" -> {
+                    val apps = a.optString("apps", "duolingo")
+                        .split(',')
+                        .map { it.trim() }
+                        .filter { it.isNotBlank() }
+                    StreakPilot.startQueue(c, apps) { alertMsg ->
+                        JarvisService.speakAlert?.invoke(alertMsg)
+                        JarvisService.log?.invoke(alertMsg)
+                    }
+                }
+                "pilot_stop" -> {
+                    StreakPilot.stop()
+                    "=" + m("StreakPilot band kar diya.", "स्ट्रीक पायलट बंद कर दिया।")
+                }
                 "file_desk" -> {
                     launch(c, Intent(c, FileDeskActivity::class.java))
                     "=" + m("Offline File Desk & HTML Sandbox khol diya!", "ऑफलाइन फाइल डेस्क और HTML सैंडबॉक्स खोल दिया!")
                 }
                 "image_studio" -> {
-                    launch(c, Intent(c, ImageStudioActivity::class.java).putExtra("prompt", a.optString("prompt")))
-                    "=" + m("Offline Image Studio khol diya!", "ऑफलाइन इमेज स्टूडियो खोल दिया!")
+                    launch(
+                        c,
+                        Intent(c, ImageStudioActivity::class.java)
+                            .putExtra("prompt", a.optString("prompt"))
+                            .putExtra("engine", a.optString("engine", "offline"))
+                    )
+                    val isNb = a.optString("engine") == "nano_banana"
+                    "=" + if (isNb) m("Image Studio (Nano Banana 2 AI mode) khol diya!", "इमेज स्टूडियो (Nano Banana 2) खोल दिया!")
+                    else m("Offline HD Image Studio khol diya!", "ऑफलाइन इमेज स्टूडियो खोल दिया!")
                 }
                 "generate_image" -> {
                     val prompt = a.optString("prompt").ifBlank { "Sarvesh Studio" }
                     val kind = a.optString("kind", "poster")
+                    val engine = a.optString("engine", "offline")
                     val ratioIdx = when (kind) { "wallpaper" -> 1; "banner" -> 2; else -> 0 }
-                    val styleIdx = when (kind) { "logo" -> MediaStudio.STYLE_MINIMAL; "wallpaper" -> MediaStudio.STYLE_NEON; else -> MediaStudio.STYLE_CRIMSON }
-                    val bmp = MediaStudio.generateGraphic(prompt, "Created offline with Sarvesh V2.9", styleIdx, ratioIdx)
-                    val savedFile = MediaStudio.saveToAppFiles(c, bmp, kind)
-                    val galleryUri = MediaStudio.saveToGallery(c, bmp, prompt)
-                    bmp.recycle()
-                    val gNote = if (galleryUri != null) " (Gallery > Pictures/Sarvesh mein save!)" else ""
-                    "=IMG:${savedFile.absolutePath}$DETAIL_SEP${m("'$prompt' ka $kind ban gaya$gNote", "'$prompt' का $kind बन गया$gNote")}"
+
+                    if (engine == "nano_banana") {
+                        val res = MediaStudio.generateNanoBanana(c, prompt, ratioIdx)
+                        res.fold(
+                            onSuccess = { (bmp, modelUsed) ->
+                                val savedFile = MediaStudio.saveToAppFiles(c, bmp, "nb2")
+                                val galleryUri = MediaStudio.saveToGallery(c, bmp, prompt)
+                                bmp.recycle()
+                                val gNote = if (galleryUri != null) " (Gallery > Pictures/Sarvesh mein save!)" else ""
+                                "=IMG:${savedFile.absolutePath}$DETAIL_SEP${m("Nano Banana 2 ($modelUsed) ne '$prompt' bana diya$gNote", "Nano Banana 2 ने '$prompt' बना दिया$gNote")}"
+                            },
+                            onFailure = { e ->
+                                "!" + (e.message ?: "Nano Banana 2 fail — Offline HD Studio use karein.")
+                            }
+                        )
+                    } else {
+                        val styleIdx = when (kind) { "logo" -> MediaStudio.STYLE_MINIMAL; "wallpaper" -> MediaStudio.STYLE_NEON; else -> MediaStudio.STYLE_CRIMSON }
+                        val bmp = MediaStudio.generateGraphic(prompt, "Created offline with Sarvesh V2.9.4", styleIdx, ratioIdx)
+                        val savedFile = MediaStudio.saveToAppFiles(c, bmp, kind)
+                        val galleryUri = MediaStudio.saveToGallery(c, bmp, prompt)
+                        bmp.recycle()
+                        val gNote = if (galleryUri != null) " (Gallery > Pictures/Sarvesh mein save!)" else ""
+                        "=IMG:${savedFile.absolutePath}$DETAIL_SEP${m("'$prompt' ka $kind ban gaya$gNote", "'$prompt' का $kind बन गया$gNote")}"
+                    }
                 }
                 "volume_delta" -> {
                     val delta = a.optInt("delta", 15)

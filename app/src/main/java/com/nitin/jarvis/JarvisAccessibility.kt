@@ -302,20 +302,61 @@ class JarvisAccessibility : AccessibilityService() {
         return typed
     }
 
-    fun clickSafeButtonLabel(labels: Set<String>, targetPkgs: Set<String> = emptySet()): Boolean {
+    fun clickSafeButtonLabel(labels: Set<String>, targetPkgs: Set<String> = emptySet()): Boolean =
+        clickSafeButtonFiltered(labels, targetPkgs, ::isBlockedSensitiveClick)
+
+    fun clickSafeButtonFiltered(
+        labels: Set<String>,
+        targetPkgs: Set<String> = emptySet(),
+        isBlocked: (String) -> Boolean
+    ): Boolean {
         val root = findWindowRoot(targetPkgs) ?: return false
         fun walk(n: AccessibilityNodeInfo?): AccessibilityNodeInfo? {
             if (n == null) return null
             val txt = n.text?.toString()?.lowercase(Locale.ROOT)?.trim().orEmpty()
             val cd = n.contentDescription?.toString()?.lowercase(Locale.ROOT)?.trim().orEmpty()
             if (n.isVisibleToUser && n.isEnabled && (txt in labels || cd in labels) &&
-                !isBlockedSensitiveClick("$txt $cd")) {
+                !isBlocked("$txt $cd")) {
                 return n
             }
             for (i in 0 until n.childCount) walk(n.getChild(i))?.let { return it }
             return null
         }
-        return clickOrTap(walk(root), allowGesture = true)
+        val hit = walk(root) ?: return false
+        val ok = clickOrTap(hit, allowGesture = true)
+        if (ok) {
+            val lbl = (hit.text?.toString().orEmpty().ifBlank { hit.contentDescription?.toString().orEmpty() }).take(24)
+            lastActionDiag = "Auto-advanced '$lbl'"
+        }
+        return ok
+    }
+
+    // Exact numeric/symbol choice button tap for Matiks-style math screens
+    fun clickExactAnswer(
+        answerText: String,
+        targetPkgs: Set<String>,
+        isBlocked: (String) -> Boolean
+    ): Boolean {
+        val want = answerText.trim().lowercase(Locale.ROOT)
+        if (want.isBlank()) return false
+        val root = findWindowRoot(targetPkgs) ?: return false
+        fun walk(n: AccessibilityNodeInfo?): AccessibilityNodeInfo? {
+            if (n == null) return null
+            val txt = n.text?.toString()?.trim()?.lowercase(Locale.ROOT).orEmpty()
+            val cd = n.contentDescription?.toString()?.trim()?.lowercase(Locale.ROOT).orEmpty()
+            val id = n.viewIdResourceName?.lowercase(Locale.ROOT).orEmpty()
+            val isMeta = id.contains("timer") || id.contains("score") || id.contains("clock") || id.contains("streak")
+            if (n.isVisibleToUser && n.isEnabled && !isMeta && (txt == want || cd == want) &&
+                !isBlocked("$txt $cd") && (n.isClickable || n.parent?.isClickable == true)) {
+                return n
+            }
+            for (i in 0 until n.childCount) walk(n.getChild(i))?.let { return it }
+            return null
+        }
+        val hit = walk(root) ?: return false
+        val ok = clickOrTap(hit, allowGesture = true)
+        if (ok) lastActionDiag = "Tapped math answer '$answerText'"
+        return ok
     }
 
     fun snapshotForeground(targetPkgs: Set<String> = emptySet()): ForegroundSnapshot? {

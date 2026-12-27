@@ -343,10 +343,11 @@ class JarvisService : Service(), TextToSpeech.OnInitListener {
     }
 
     private fun resume(fast: Boolean = false) {
-        convoUntil = System.currentTimeMillis() + 20000
+        convoUntil = System.currentTimeMillis() + 25000
         if (keepListening()) {
             st(1)
-            h.postDelayed({ listen() }, if (fast) 80L else 280L)
+            // 260ms acoustic echo guard after TTS finishes so Sarvesh doesn't hear its own tail
+            h.postDelayed({ listen() }, if (fast) 120L else 320L)
         } else {
             setMute(false)
             st(0)
@@ -382,18 +383,21 @@ class JarvisService : Service(), TextToSpeech.OnInitListener {
         sr = null
     }
 
+    private var forceOfflineRetry = false
+
     private val recListener = object : RecognitionListener {
         override fun onResults(r: Bundle?) {
             errCount = 0
+            forceOfflineRetry = false
             val list = r?.getStringArrayList(SpeechRecognizer.RESULTS_RECOGNITION) ?: arrayListOf()
-            val t = list.firstOrNull { wakeRx.containsMatchIn(it) } ?: list.firstOrNull() ?: ""
+            val t = VoiceFix.pickBestCandidate(list, wakeRx)
             h.post { partial?.invoke(t) }
             handle(t)
         }
 
         override fun onPartialResults(p: Bundle?) {
             val pt = p?.getStringArrayList(SpeechRecognizer.RESULTS_RECOGNITION)?.firstOrNull() ?: return
-            if (pt.isNotBlank()) h.post { partial?.invoke(pt) }
+            if (pt.isNotBlank()) h.post { partial?.invoke(VoiceFix.normalize(pt)) }
         }
 
         override fun onRmsChanged(v: Float) {
@@ -413,11 +417,17 @@ class JarvisService : Service(), TextToSpeech.OnInitListener {
                     return
                 }
             }
+            if (e == SpeechRecognizer.ERROR_NETWORK || e == SpeechRecognizer.ERROR_NETWORK_TIMEOUT) {
+                forceOfflineRetry = true
+            }
             if (e == 12 || e == 13) recLang = "en-IN"
             if (keepListening()) {
-                var d = if (e == SpeechRecognizer.ERROR_RECOGNIZER_BUSY) 1100L else 200L
+                var d = if (e == SpeechRecognizer.ERROR_RECOGNIZER_BUSY) 1100L else 220L
                 if (e == 11 || e == 5 || e == 12 || e == 13) d = minOf(3500L, 750L * maxOf(1, errCount))
                 h.postDelayed({ if (!busy) { commandMode = commandMode && e == 7; listen() } }, d)
+            } else if (e == SpeechRecognizer.ERROR_NETWORK && errCount == 1) {
+                // Retry once offline if network hiccupped during a manual mic tap
+                h.postDelayed({ if (!busy) listen() }, 300L)
             } else {
                 commandMode = false
                 setMute(false); st(0)
@@ -443,19 +453,22 @@ class JarvisService : Service(), TextToSpeech.OnInitListener {
                 sr?.setRecognitionListener(recListener)
             }
             val code = recLang ?: (if (prefs().getString("lang", "hi") == "en") "en-IN" else "hi-IN")
-            val preferOffline = NetworkUtils.brainMode(this) == NetworkUtils.MODE_OFFLINE || !NetworkUtils.isOnline(this)
+            val preferOffline = forceOfflineRetry || NetworkUtils.brainMode(this) == NetworkUtils.MODE_OFFLINE || !NetworkUtils.isOnline(this)
             try {
-                sr?.startListening(
-                    Intent(RecognizerIntent.ACTION_RECOGNIZE_SPEECH)
-                        .putExtra(RecognizerIntent.EXTRA_LANGUAGE_MODEL, RecognizerIntent.LANGUAGE_MODEL_FREE_FORM)
-                        .putExtra(RecognizerIntent.EXTRA_LANGUAGE, code)
-                        .putExtra(RecognizerIntent.EXTRA_PARTIAL_RESULTS, true)
-                        .putExtra(RecognizerIntent.EXTRA_PREFER_OFFLINE, preferOffline)
-                        .putExtra(RecognizerIntent.EXTRA_CALLING_PACKAGE, packageName)
-                        .putExtra(RecognizerIntent.EXTRA_SPEECH_INPUT_COMPLETE_SILENCE_LENGTH_MILLIS, 850L)
-                        .putExtra(RecognizerIntent.EXTRA_SPEECH_INPUT_POSSIBLY_COMPLETE_SILENCE_LENGTH_MILLIS, 650L)
-                        .putExtra(RecognizerIntent.EXTRA_MAX_RESULTS, 5)
-                )
+                val intent = Intent(RecognizerIntent.ACTION_RECOGNIZE_SPEECH)
+                    .putExtra(RecognizerIntent.EXTRA_LANGUAGE_MODEL, RecognizerIntent.LANGUAGE_MODEL_FREE_FORM)
+                    .putExtra(RecognizerIntent.EXTRA_LANGUAGE, code)
+                    .putExtra(RecognizerIntent.EXTRA_PARTIAL_RESULTS, true)
+                    .putExtra(RecognizerIntent.EXTRA_PREFER_OFFLINE, preferOffline)
+                    .putExtra(RecognizerIntent.EXTRA_CALLING_PACKAGE, packageName)
+                    .putExtra(RecognizerIntent.EXTRA_SPEECH_INPUT_COMPLETE_SILENCE_LENGTH_MILLIS, 1500L)
+                    .putExtra(RecognizerIntent.EXTRA_SPEECH_INPUT_POSSIBLY_COMPLETE_SILENCE_LENGTH_MILLIS, 1100L)
+                    .putExtra(RecognizerIntent.EXTRA_SPEECH_INPUT_MINIMUM_LENGTH_MILLIS, 1200L)
+                    .putExtra(RecognizerIntent.EXTRA_MAX_RESULTS, 5)
+                if (Build.VERSION.SDK_INT >= 33) {
+                    intent.putStringArrayListExtra(RecognizerIntent.EXTRA_BIASING_STRINGS, VoiceFix.biasStrings)
+                }
+                sr?.startListening(intent)
             } catch (_: Exception) {
                 killRec()
                 h.postDelayed({ listen() }, 600)
@@ -541,6 +554,16 @@ class JarvisService : Service(), TextToSpeech.OnInitListener {
                 toast("Error: ${e.message}")
                 JSONObject().put("say", "Kuch gadbad ho gayi.")
             }
+            val bgResults = HashMap<Int, String>()
+            val outActs = out.optJSONArray("actions")
+            if (outActs != null) {
+                for (i in 0 until outActs.length()) {
+                    val ao = outActs.getJSONObject(i)
+                    if (ao.optString("type") == "generate_image" && ao.optString("engine") == "nano_banana") {
+                        bgResults[i] = Actions.run(this, ao, effLang())
+                    }
+                }
+            }
             h.post {
                 val results = ArrayList<String>()
                 var selfChanged = false
@@ -549,7 +572,7 @@ class JarvisService : Service(), TextToSpeech.OnInitListener {
                 if (acts != null) for (i in 0 until acts.length()) {
                     val ao = acts.getJSONObject(i)
                     if (ao.optString("type") == "self_setting") selfChanged = true
-                    results.add(Actions.run(this, ao, effLang()))
+                    results.add(bgResults[i] ?: Actions.run(this, ao, effLang()))
                 }
                 if (selfChanged) applyVoice(force = true)
                 val okSay = if (effLang() == "hi") "ठीक है" else "Ho gaya"

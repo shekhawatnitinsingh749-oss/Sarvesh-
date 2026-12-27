@@ -235,7 +235,7 @@ class MainActivity : Activity() {
             watchStatusTv.text = AppWatch.summary()
         }
         if (::memCountTv.isInitialized) {
-            memCountTv.text = "Saved Notes: ${MemoryStore.listNotes(this).size}  •  Scheduled Tasks: ${Tasks.count(this)}  •  Auto-DMs: ${SarveshNotificationListener.logCount(this)}"
+            memCountTv.text = "Notes: ${MemoryStore.listNotes(this).size}  •  Tasks: ${Tasks.count(this)}  •  Auto-DMs: ${SarveshNotificationListener.logCount(this)}\n${StreakPilot.formatSummary(this)}"
         }
         if (::permListBox.isInitialized) {
             permListBox.removeAllViews()
@@ -694,7 +694,9 @@ class MainActivity : Activity() {
         val options = arrayOf(
             "Photo / Image attach karo",
             "File attach karo (code / txt / pdf)",
-            "Image create karo (Offline Studio)",
+            "Image create karo (Offline HD Studio)",
+            "Nano Banana 2 (Cloud AI Image)",
+            "Task Box & Daily Streaks",
             "File / HTML create karo (File Desk)"
         )
         AlertDialog.Builder(this)
@@ -711,8 +713,10 @@ class MainActivity : Activity() {
                             addCategory(Intent.CATEGORY_OPENABLE); type = "*/*"
                         }, REQ_PICK_FILE)
                     } catch (_: Exception) { log("File picker nahi khula") }
-                    2 -> startActivity(Intent(this, ImageStudioActivity::class.java))
-                    3 -> startActivity(Intent(this, FileDeskActivity::class.java))
+                    2 -> startActivity(Intent(this, ImageStudioActivity::class.java).putExtra("engine", "offline"))
+                    3 -> startActivity(Intent(this, ImageStudioActivity::class.java).putExtra("engine", "nano_banana"))
+                    4 -> startActivity(Intent(this, TaskBoxActivity::class.java))
+                    5 -> startActivity(Intent(this, FileDeskActivity::class.java))
                 }
             }.setNegativeButton("Cancel", null).show()
     }
@@ -845,7 +849,17 @@ class MainActivity : Activity() {
         val instantLocal = if (attach == null) {
             Local.parse(q, lg, MemoryStore.getUserName(this), defaultMsgChannel = defChannel)
         } else null
-        val th = if (instantLocal == null) bubble("a", "Soch raha hoon…") else null
+        val isCloudImg = instantLocal?.optJSONArray("actions")?.let { arr ->
+            (0 until arr.length()).any { i ->
+                val ao = arr.optJSONObject(i)
+                ao?.optString("type") == "generate_image" && ao.optString("engine") == "nano_banana"
+            }
+        } == true
+        val th = when {
+            isCloudImg -> bubble("a", "Nano Banana 2 se image ban rahi hai…")
+            instantLocal == null -> bubble("a", "Soch raha hoon…")
+            else -> null
+        }
 
         Thread {
             val out = instantLocal ?: try {
@@ -867,6 +881,16 @@ class MainActivity : Activity() {
                 runOnUiThread { log(e.message ?: "Error") }
                 JSONObject().put("say", "Kuch gadbad ho gayi.")
             }
+            val bgResults = HashMap<Int, String>()
+            val preActs = out.optJSONArray("actions")
+            if (preActs != null) {
+                for (i in 0 until preActs.length()) {
+                    val ao = preActs.getJSONObject(i)
+                    if (ao.optString("type") == "generate_image" && ao.optString("engine") == "nano_banana") {
+                        bgResults[i] = Actions.run(this, ao, lg)
+                    }
+                }
+            }
             runOnUiThread {
                 try {
                     if (th != null) msgBox.removeView(th)
@@ -884,7 +908,7 @@ class MainActivity : Activity() {
                     if (acts != null) for (i in 0 until acts.length()) {
                         val ao = acts.getJSONObject(i)
                         if (ao.optString("type") == "self_setting") selfChanged = true
-                        results.add(Actions.run(this, ao, lg))
+                        results.add(bgResults[i] ?: Actions.run(this, ao, lg))
                     }
                     if (selfChanged) {
                         applyTts(force = true)
@@ -895,7 +919,8 @@ class MainActivity : Activity() {
 
                     if (say.startsWith("IMG:")) {
                         val imgPath = say.removePrefix("IMG:")
-                        imageBubble("a", imgPath, det.ifBlank { "Image ready!" }, "STUDIO")
+                        val imgBadge = if (det.contains("Nano Banana", true)) "NANO BANANA 2" else "STUDIO"
+                        imageBubble("a", imgPath, det.ifBlank { "Image ready!" }, imgBadge)
                         speak("Image ban kar save ho gayi!")
                     } else {
                         if (say.isNotBlank()) bubble("a", say, persist = true, badge = badge)
@@ -961,13 +986,15 @@ class MainActivity : Activity() {
                     override fun onPartialResults(partialResults: Bundle?) {
                         val pt = partialResults?.getStringArrayList(SpeechRecognizer.RESULTS_RECOGNITION)?.firstOrNull() ?: return
                         if (pt.isNotBlank()) {
-                            lastPartialText = pt
-                            input.setText(pt)
-                            input.setSelection(pt.length)
+                            val norm = VoiceFix.normalize(pt)
+                            lastPartialText = norm
+                            input.setText(norm)
+                            input.setSelection(norm.length)
                         }
                     }
                     override fun onResults(results: Bundle?) {
-                        val best = results?.getStringArrayList(SpeechRecognizer.RESULTS_RECOGNITION)?.firstOrNull()?.trim().orEmpty()
+                        val list = results?.getStringArrayList(SpeechRecognizer.RESULTS_RECOGNITION) ?: arrayListOf()
+                        val best = VoiceFix.pickBestCandidate(list)
                         val finalTxt = best.ifBlank { lastPartialText.trim() }
                         stopInlineMic(submit = false)
                         if (finalTxt.isNotBlank()) {
@@ -983,6 +1010,8 @@ class MainActivity : Activity() {
                         if (keep.isNotBlank() && (error == SpeechRecognizer.ERROR_SPEECH_TIMEOUT || error == SpeechRecognizer.ERROR_NO_MATCH)) {
                             input.setText("")
                             process(keep)
+                        } else if (error == SpeechRecognizer.ERROR_NETWORK || error == SpeechRecognizer.ERROR_NETWORK_TIMEOUT) {
+                            log("Network slow hai — offline voice pack se dobara mic try karo ya type karo.")
                         } else if (error != SpeechRecognizer.ERROR_CLIENT && error != SpeechRecognizer.ERROR_NO_MATCH) {
                             log("Mic error ($error) — dobara koshish karein.")
                         }
@@ -995,16 +1024,19 @@ class MainActivity : Activity() {
         }
         val preferOffline = NetworkUtils.brainMode(this) == NetworkUtils.MODE_OFFLINE || !NetworkUtils.isOnline(this)
         try {
-            inlineSr?.startListening(
-                Intent(RecognizerIntent.ACTION_RECOGNIZE_SPEECH)
-                    .putExtra(RecognizerIntent.EXTRA_LANGUAGE_MODEL, RecognizerIntent.LANGUAGE_MODEL_FREE_FORM)
-                    .putExtra(RecognizerIntent.EXTRA_LANGUAGE, if (lang() == "en") "en-IN" else "hi-IN")
-                    .putExtra(RecognizerIntent.EXTRA_PARTIAL_RESULTS, true)
-                    .putExtra(RecognizerIntent.EXTRA_PREFER_OFFLINE, preferOffline)
-                    .putExtra(RecognizerIntent.EXTRA_SPEECH_INPUT_COMPLETE_SILENCE_LENGTH_MILLIS, 950L)
-                    .putExtra(RecognizerIntent.EXTRA_SPEECH_INPUT_POSSIBLY_COMPLETE_SILENCE_LENGTH_MILLIS, 700L)
-                    .putExtra(RecognizerIntent.EXTRA_MAX_RESULTS, 5)
-            )
+            val srIntent = Intent(RecognizerIntent.ACTION_RECOGNIZE_SPEECH)
+                .putExtra(RecognizerIntent.EXTRA_LANGUAGE_MODEL, RecognizerIntent.LANGUAGE_MODEL_FREE_FORM)
+                .putExtra(RecognizerIntent.EXTRA_LANGUAGE, if (lang() == "en") "en-IN" else "hi-IN")
+                .putExtra(RecognizerIntent.EXTRA_PARTIAL_RESULTS, true)
+                .putExtra(RecognizerIntent.EXTRA_PREFER_OFFLINE, preferOffline)
+                .putExtra(RecognizerIntent.EXTRA_SPEECH_INPUT_COMPLETE_SILENCE_LENGTH_MILLIS, 1500L)
+                .putExtra(RecognizerIntent.EXTRA_SPEECH_INPUT_POSSIBLY_COMPLETE_SILENCE_LENGTH_MILLIS, 1100L)
+                .putExtra(RecognizerIntent.EXTRA_SPEECH_INPUT_MINIMUM_LENGTH_MILLIS, 1200L)
+                .putExtra(RecognizerIntent.EXTRA_MAX_RESULTS, 5)
+            if (Build.VERSION.SDK_INT >= 33) {
+                srIntent.putStringArrayListExtra(RecognizerIntent.EXTRA_BIASING_STRINGS, VoiceFix.biasStrings)
+            }
+            inlineSr?.startListening(srIntent)
         } catch (_: Exception) {
             stopInlineMic(submit = false)
             fallbackVoicePopup()
@@ -1262,7 +1294,7 @@ class MainActivity : Activity() {
             scCol.addView(this)
         }
         TextView(this).apply {
-            text = "Sarvesh v2.9.3 • Offline, Spotify, Co-Pilot & Rules"; textSize = 10f; setTextColor(UiTheme.MUTED)
+            text = "Sarvesh v2.9.4 • Task Box, Streaks, Sidebar & Nano Banana 2"; textSize = 10f; setTextColor(UiTheme.MUTED)
             scCol.addView(this)
         }
         settingsHeader.addView(scCol, LinearLayout.LayoutParams(0, -2, 1f).apply { leftMargin = dp(10) })
@@ -1587,10 +1619,24 @@ class MainActivity : Activity() {
         cVoice.addView(actionBtn("Awaaz Test") { showChat(); speak(sample()) }, LinearLayout.LayoutParams(-1, dp(40)).apply { topMargin = dp(8) })
 
         // === 8b. PC ROUTINES & WORKSPACE STUDIO ===
-        val cStudio = studioCard(sp, R.drawable.ic_image, "Studio Tools & PC Routines", "File Desk, HTML Sandbox, Image Creator & Macros")
+        val cStudio = studioCard(sp, R.drawable.ic_image, "Studio Tools, Task Box & Sidebar", "Streaks, Edge Sidebar, File Desk, Nano Banana 2")
         twoCol(cStudio,
-            actionBtn("File Desk / Code", UiTheme.RED, UiTheme.WHITE) { startActivity(Intent(this, FileDeskActivity::class.java)) },
-            actionBtn("Image Studio", UiTheme.EMERALD, UiTheme.WHITE) { startActivity(Intent(this, ImageStudioActivity::class.java)) }
+            actionBtn("Task Box & Streaks", UiTheme.RED, UiTheme.WHITE) { startActivity(Intent(this, TaskBoxActivity::class.java)) },
+            actionBtn("Toggle Edge Sidebar", UiTheme.AMBER, UiTheme.WHITE) {
+                if (FloatingSidebarService.isRunning) {
+                    FloatingSidebarService.stop(this)
+                    Toast.makeText(this, "Sidebar band kar diya", Toast.LENGTH_SHORT).show()
+                } else if (!Settings.canDrawOverlays(this)) {
+                    startActivity(Intent(Settings.ACTION_MANAGE_OVERLAY_PERMISSION, Uri.parse("package:$packageName")))
+                } else {
+                    FloatingSidebarService.start(this)
+                    Toast.makeText(this, "Floating Edge Sidebar ON!", Toast.LENGTH_SHORT).show()
+                }
+            }
+        )
+        twoCol(cStudio,
+            actionBtn("File Desk / Code", UiTheme.SOFT_RED, UiTheme.RED) { startActivity(Intent(this, FileDeskActivity::class.java)) },
+            actionBtn("Image / Nano Banana 2", UiTheme.EMERALD, UiTheme.WHITE) { startActivity(Intent(this, ImageStudioActivity::class.java)) }
         )
         twoCol(cStudio,
             actionBtn("Morning Routine") { showChat(); process("morning routine") },
@@ -1725,6 +1771,11 @@ class MainActivity : Activity() {
         }
         val chipRow = LinearLayout(this).apply { orientation = LinearLayout.HORIZONTAL }
         val chips = listOf(
+            "Task Box" to "task box kholo",
+            "Sidebar" to "sidebar on",
+            "Duolingo" to "duolingo daily streak",
+            "Matiks" to "matiks daily streak",
+            "Nano Banana" to "nano banana 2 image studio",
             "Phonk" to "spotify on kar phonk song play",
             "Rules" to "apne rules dikhao",
             "Image" to "image studio",

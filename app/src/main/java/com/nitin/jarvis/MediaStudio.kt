@@ -36,9 +36,23 @@ object MediaStudio {
     const val STYLE_OCEAN = 2
     const val STYLE_SUNSET = 3
     const val STYLE_MINIMAL = 4
+    const val STYLE_AURORA = 5
+    const val STYLE_GOLD = 6
 
-    val styleNames = listOf("Crimson", "Neon", "Ocean", "Sunset", "Minimal")
+    val styleNames = listOf("Crimson", "Neon", "Ocean", "Sunset", "Minimal", "Aurora", "Gold")
     val ratioNames = listOf("1:1 Square", "9:16 Phone", "16:9 Banner")
+
+    private val NANO_BANANA_MODELS = listOf(
+        "gemini-nano-banana-2.1",
+        "gemini-3.1-flash-image",
+        "gemini-2.5-flash-image"
+    )
+
+    fun aspectRatioString(ratioIdx: Int): String = when (ratioIdx) {
+        1 -> "9:16"
+        2 -> "16:9"
+        else -> "1:1"
+    }
 
     fun dimensionsForRatio(ratioIdx: Int): Pair<Int, Int> = when (ratioIdx) {
         1 -> 720 to 1280
@@ -142,7 +156,99 @@ object MediaStudio {
         } catch (_: Exception) { "#unknown" }
     }
 
-    // 100% offline graphic generator: creates crisp posters, logos, wallpapers, and cards
+    // Cloud Nano Banana 2 (Gemini native image generation / editing) — requires internet + Gemini API key with image billing.
+    // Returns Pair(bitmap, errorMessageOrModelUsed).
+    fun generateNanoBanana(
+        c: Context,
+        promptRaw: String,
+        ratioIdx: Int,
+        refImageB64: String = ""
+    ): Result<Pair<Bitmap, String>> {
+        val prompt = promptRaw.trim()
+        if (prompt.isBlank()) return Result.failure(IllegalArgumentException("Image prompt khali hai."))
+        if (!NetworkUtils.isOnline(c)) {
+            return Result.failure(IllegalStateException("Internet band hai — Nano Banana 2 cloud AI image ke liye internet chahiye. Offline HD Studio bina internet chalta hai!"))
+        }
+        val key = (c.getSharedPreferences("j", Context.MODE_PRIVATE).getString("key", "") ?: "")
+            .filter { !it.isWhitespace() }
+        if (key.isBlank()) {
+            return Result.failure(IllegalStateException("Control Center > Optional Gemini API Key mein key daalein (Nano Banana 2 API cloud model hai; billing required)."))
+        }
+
+        val aspect = aspectRatioString(ratioIdx)
+        val parts = org.json.JSONArray().put(org.json.JSONObject().put("text", prompt))
+        if (refImageB64.isNotBlank()) {
+            parts.put(
+                org.json.JSONObject().put(
+                    "inlineData",
+                    org.json.JSONObject().put("mimeType", "image/jpeg").put("data", refImageB64)
+                )
+            )
+        }
+        val body = org.json.JSONObject()
+            .put("contents", org.json.JSONArray().put(org.json.JSONObject().put("parts", parts)))
+            .put(
+                "generationConfig",
+                org.json.JSONObject()
+                    .put("responseModalities", org.json.JSONArray().put("IMAGE").put("TEXT"))
+                    .put("imageConfig", org.json.JSONObject().put("aspectRatio", aspect))
+            )
+        val payloadBytes = body.toString().toByteArray()
+        val errs = StringBuilder()
+
+        for (model in NANO_BANANA_MODELS) {
+            try {
+                val conn = java.net.URL("https://generativelanguage.googleapis.com/v1beta/models/$model:generateContent")
+                    .openConnection() as java.net.HttpURLConnection
+                conn.requestMethod = "POST"
+                conn.doOutput = true
+                conn.connectTimeout = 10_000
+                conn.readTimeout = 45_000
+                conn.setRequestProperty("x-goog-api-key", key)
+                conn.setRequestProperty("content-type", "application/json")
+                conn.outputStream.use { it.write(payloadBytes) }
+                val code = conn.responseCode
+                val respStr = (if (code < 300) conn.inputStream else conn.errorStream)?.bufferedReader()?.readText().orEmpty()
+                conn.disconnect()
+
+                if (code in 200..299) {
+                    val root = org.json.JSONObject(respStr)
+                    val outParts = root.optJSONArray("candidates")?.optJSONObject(0)
+                        ?.optJSONObject("content")?.optJSONArray("parts")
+                    if (outParts != null) {
+                        for (i in 0 until outParts.length()) {
+                            val po = outParts.optJSONObject(i) ?: continue
+                            val inline = po.optJSONObject("inlineData") ?: po.optJSONObject("inline_data") ?: continue
+                            val b64 = inline.optString("data")
+                            if (b64.isNotBlank()) {
+                                val bytes = Base64.decode(b64, Base64.DEFAULT)
+                                val bmp = BitmapFactory.decodeByteArray(bytes, 0, bytes.size)
+                                if (bmp != null) return Result.success(bmp to model)
+                            }
+                        }
+                    }
+                    errs.append("$model: no image returned; ")
+                } else {
+                    if (code == 402 || code == 403 || code == 401) {
+                        return Result.failure(
+                            IllegalStateException("Gemini API error ($code): Nano Banana 2 ke liye valid paid-tier Gemini API key chahiye. Abhi Offline HD Studio use kar sakte ho.")
+                        )
+                    }
+                    if (code == 429) {
+                        return Result.failure(IllegalStateException("Rate limit (429) — thodi der baad dobara try karein."))
+                    }
+                    errs.append("$model: HTTP $code; ")
+                }
+            } catch (e: Exception) {
+                errs.append("$model: ${e.javaClass.simpleName}; ")
+            }
+        }
+        return Result.failure(
+            IllegalStateException("Nano Banana 2 fail (${errs.toString().replace(key, "[KEY]").take(160)}). Offline HD Studio turant available hai!")
+        )
+    }
+
+    // Upgraded 100% offline HD graphic generator: radial mesh glow, bokeh lights, diagonal sheen, shadow typography & 7 styles
     fun generateGraphic(titleRaw: String, subtitleRaw: String, style: Int, ratioIdx: Int): Bitmap {
         val (w, h) = dimensionsForRatio(ratioIdx)
         val bmp = Bitmap.createBitmap(w, h, Bitmap.Config.ARGB_8888)
@@ -150,96 +256,136 @@ object MediaStudio {
         val p = Paint(Paint.ANTI_ALIAS_FLAG)
 
         val (c1, c2, accent, fg) = when (style) {
-            STYLE_NEON -> listOf(0xFF1A0933.toInt(), 0xFF0A244D.toInt(), 0xFF00F5D4.toInt(), 0xFFFFFFFF.toInt())
-            STYLE_OCEAN -> listOf(0xFF064E78.toInt(), 0xFF0B8A9C.toInt(), 0xFFBFF5FF.toInt(), 0xFFFFFFFF.toInt())
-            STYLE_SUNSET -> listOf(0xFFFF6B6B.toInt(), 0xFFFFB347.toInt(), 0xFFFFF3B0.toInt(), 0xFF2B1020.toInt())
-            STYLE_MINIMAL -> listOf(0xFFFFF5F7.toInt(), 0xFFFCE6EB.toInt(), 0xFFD7193F.toInt(), 0xFF26161A.toInt())
-            else -> listOf(0xFFFF2F5B.toInt(), 0xFF70061C.toInt(), 0xFFFFE082.toInt(), 0xFFFFFFFF.toInt())
+            STYLE_NEON -> listOf(0xFF14072A.toInt(), 0xFF0A2A52.toInt(), 0xFF00F5D4.toInt(), 0xFFFFFFFF.toInt())
+            STYLE_OCEAN -> listOf(0xFF043D5D.toInt(), 0xFF0E9AA7.toInt(), 0xFFC5F6FA.toInt(), 0xFFFFFFFF.toInt())
+            STYLE_SUNSET -> listOf(0xFFFF5E62.toInt(), 0xFFFF9966.toInt(), 0xFFFFF3B0.toInt(), 0xFF280D1B.toInt())
+            STYLE_MINIMAL -> listOf(0xFFFFF6F8.toInt(), 0xFFFCE2E8.toInt(), 0xFFD7193F.toInt(), 0xFF26161A.toInt())
+            STYLE_AURORA -> listOf(0xFF0B1F3A.toInt(), 0xFF1B7A6E.toInt(), 0xFF8CFFDA.toInt(), 0xFFFFFFFF.toInt())
+            STYLE_GOLD -> listOf(0xFF2B0B14.toInt(), 0xFF5A1624.toInt(), 0xFFFFD166.toInt(), 0xFFFFF8E8.toInt())
+            else -> listOf(0xFFFF2A55.toInt(), 0xFF6B0419.toInt(), 0xFFFFE082.toInt(), 0xFFFFFFFF.toInt())
         }
 
-        // Background gradient
+        // 1. Base rich gradient
         p.shader = LinearGradient(0f, 0f, w.toFloat(), h.toFloat(), c1, c2, Shader.TileMode.CLAMP)
         cv.drawRect(0f, 0f, w.toFloat(), h.toFloat(), p)
-        p.shader = null
 
         val minD = minOf(w, h).toFloat()
         val cx = w / 2f
         val cy = h / 2f
 
-        // Layered geometric aura
-        p.color = accent
-        for (i in 4 downTo 1) {
-            p.alpha = if (style == STYLE_MINIMAL) 18 else 22 + (4 - i) * 10
-            cv.drawCircle(cx, cy - minD * 0.04f, minD * (0.18f + i * 0.11f), p)
+        // 2. Soft dual radial mesh glows
+        val glow1 = Color.argb(if (style == STYLE_MINIMAL) 45 else 95, Color.red(accent), Color.green(accent), Color.blue(accent))
+        p.shader = RadialGradient(w * 0.22f, h * 0.24f, minD * 0.65f, glow1, Color.TRANSPARENT, Shader.TileMode.CLAMP)
+        cv.drawRect(0f, 0f, w.toFloat(), h.toFloat(), p)
+
+        val glow2 = Color.argb(if (style == STYLE_MINIMAL) 30 else 80, Color.red(c1), Color.green(c1), Color.blue(c1))
+        p.shader = RadialGradient(w * 0.82f, h * 0.78f, minD * 0.72f, glow2, Color.TRANSPARENT, Shader.TileMode.CLAMP)
+        cv.drawRect(0f, 0f, w.toFloat(), h.toFloat(), p)
+        p.shader = null
+
+        // 3. Diagonal light sheen
+        val sheenPath = Path().apply {
+            moveTo(0f, h * 0.12f); lineTo(w * 0.55f, 0f); lineTo(w * 0.78f, 0f); lineTo(0f, h * 0.42f); close()
+        }
+        p.color = Color.WHITE
+        p.alpha = if (style == STYLE_MINIMAL) 55 else 18
+        cv.drawPath(sheenPath, p)
+
+        // 4. Seeded subtle bokeh orbs
+        val seed = (titleRaw.hashCode() * 31 + style * 7)
+        val rng = java.util.Random(seed.toLong())
+        for (i in 0 until 18) {
+            val bx = rng.nextFloat() * w
+            val by = rng.nextFloat() * h
+            val br = minD * (0.015f + rng.nextFloat() * 0.055f)
+            p.color = if (i % 3 == 0) accent else Color.WHITE
+            p.alpha = if (style == STYLE_MINIMAL) 16 + rng.nextInt(18) else 10 + rng.nextInt(26)
+            cv.drawCircle(bx, by, br, p)
         }
 
-        // Decorative orbital strokes & particles
+        // 5. Layered orbital geometry
         p.style = Paint.Style.STROKE
-        p.strokeWidth = minD * 0.008f
+        p.strokeWidth = minD * 0.006f
         p.color = accent
-        p.alpha = if (style == STYLE_MINIMAL) 130 else 110
-        cv.drawCircle(cx, cy, minD * 0.36f, p)
-        cv.drawCircle(cx, cy, minD * 0.44f, p)
+        p.alpha = if (style == STYLE_MINIMAL) 120 else 95
+        cv.drawCircle(cx, cy, minD * 0.37f, p)
+        p.strokeWidth = minD * 0.003f
+        p.alpha = 65
+        cv.drawCircle(cx, cy, minD * 0.45f, p)
 
         p.style = Paint.Style.FILL
         for (k in 0 until 16) {
             val ang = k * (Math.PI * 2.0 / 16.0)
-            val rad = minD * (if (k % 2 == 0) 0.36f else 0.44f)
+            val rad = minD * (if (k % 2 == 0) 0.37f else 0.45f)
             val px = cx + (cos(ang) * rad).toFloat()
             val py = cy + (sin(ang) * rad).toFloat()
-            p.alpha = 180
-            cv.drawCircle(px, py, minD * (if (k % 2 == 0) 0.011f else 0.007f), p)
+            p.alpha = if (k % 2 == 0) 210 else 130
+            cv.drawCircle(px, py, minD * (if (k % 2 == 0) 0.010f else 0.006f), p)
         }
 
-        // Glassy center card
+        // 6. Outer crisp gallery border
+        val framePad = minD * 0.04f
+        p.style = Paint.Style.STROKE
+        p.strokeWidth = minD * 0.004f
+        p.color = accent
+        p.alpha = 70
+        cv.drawRoundRect(RectF(framePad, framePad, w - framePad, h - framePad), minD * 0.03f, minD * 0.03f, p)
+
+        // 7. Frosted center card with shadow
         val padX = w * 0.09f
-        val cardH = minD * 0.48f
+        val cardH = minD * 0.49f
         val rect = RectF(padX, cy - cardH / 2f, w - padX, cy + cardH / 2f)
-        p.color = if (style == STYLE_MINIMAL) 0xE6FFFFFF.toInt() else 0x26FFFFFF
-        cv.drawRoundRect(rect, minD * 0.05f, minD * 0.05f, p)
+        p.style = Paint.Style.FILL
+        p.color = Color.argb(if (style == STYLE_MINIMAL) 28 else 70, 0, 0, 0)
+        cv.drawRoundRect(RectF(rect.left, rect.top + minD * 0.014f, rect.right, rect.bottom + minD * 0.014f), minD * 0.055f, minD * 0.055f, p)
+
+        p.color = if (style == STYLE_MINIMAL) 0xF0FFFFFF.toInt() else 0x2BFFFFFF
+        cv.drawRoundRect(rect, minD * 0.055f, minD * 0.055f, p)
         p.style = Paint.Style.STROKE
         p.strokeWidth = 3f
         p.color = accent
-        p.alpha = 120
-        cv.drawRoundRect(rect, minD * 0.05f, minD * 0.05f, p)
+        p.alpha = 140
+        cv.drawRoundRect(rect, minD * 0.055f, minD * 0.055f, p)
 
-        // Centered wrapped title text
+        // 8. Centered wrapped title text with subtle depth shadow
         val title = titleRaw.trim().ifBlank { "Sarvesh Studio" }
-        val subtitle = subtitleRaw.trim().ifBlank { "Created offline with Sarvesh V2.9" }
+        val subtitle = subtitleRaw.trim().ifBlank { "Created with Sarvesh V2.9.4" }
         p.style = Paint.Style.FILL
-        p.color = fg
         p.alpha = 255
         p.textAlign = Paint.Align.CENTER
         p.typeface = Typeface.create(Typeface.DEFAULT, Typeface.BOLD)
-        var tSize = minD * 0.095f
+        var tSize = minD * 0.098f
         p.textSize = tSize
         val maxTextW = rect.width() * 0.84f
-        while (tSize > minD * 0.045f && p.measureText(title) > maxTextW * 1.9f) {
+        while (tSize > minD * 0.044f && p.measureText(title) > maxTextW * 1.9f) {
             tSize -= 4f
             p.textSize = tSize
         }
 
         val lines = wrapText(title, p, maxTextW).take(3)
         val lineH = tSize * 1.18f
-        var y = cy - ((lines.size - 1) * lineH) / 2f + tSize * 0.12f
+        var y = cy - ((lines.size - 1) * lineH) / 2f + tSize * 0.10f
+        if (style != STYLE_MINIMAL) p.setShadowLayer(minD * 0.015f, 0f, minD * 0.006f, 0x88000000.toInt())
+        p.color = fg
         for (ln in lines) {
             cv.drawText(ln, cx, y, p)
             y += lineH
         }
+        p.clearShadowLayer()
 
-        // Accent bar
+        // Accent pill bar
         p.color = accent
-        p.alpha = 230
-        cv.drawRoundRect(RectF(cx - minD * 0.1f, y - lineH * 0.45f, cx + minD * 0.1f, y - lineH * 0.37f), 6f, 6f, p)
+        p.alpha = 240
+        cv.drawRoundRect(RectF(cx - minD * 0.11f, y - lineH * 0.44f, cx + minD * 0.11f, y - lineH * 0.36f), 6f, 6f, p)
 
         // Subtitle
         p.color = fg
-        p.alpha = 215
+        p.alpha = 220
         p.typeface = Typeface.DEFAULT
-        p.textSize = minD * 0.036f
-        cv.drawText(subtitle.take(46), cx, y + minD * 0.035f, p)
+        p.textSize = minD * 0.034f
+        cv.drawText(subtitle.take(48), cx, y + minD * 0.035f, p)
 
-        // Crisp spark badge top-right of card
+        // Crisp spark emblem top-right of card
         val sx = rect.right - minD * 0.06f
         val sy = rect.top + minD * 0.06f
         val sr = minD * 0.032f

@@ -396,4 +396,81 @@ class OfflineEngineTest {
         assertEquals("direct_send", dsAct.getString("key"))
         assertEquals("true", dsAct.getString("value"))
     }
+
+    @Test
+    fun v294VoiceFixStreakPilotMathTaskBoxSidebarAndNanoBanana() {
+        Pending.draft = null
+        Pending.action = null
+        ContextTracker.clear()
+
+        // 1. VoiceFix ASR normalization & top-5 candidate ranking
+        assertEquals(
+            "duolingo aur matiks mein daily streak",
+            VoiceFix.normalize("dualingo aur matics mein dailly strike")
+        )
+        assertEquals("nano banana 2 image", VoiceFix.normalize("bano banana image"))
+        assertEquals("sidebar on", VoiceFix.normalize("side bar on"))
+        assertEquals("task box kholo", VoiceFix.normalize("taskbox kholo"))
+        assertEquals("spotify phonk", VoiceFix.normalize("spotyfy funk"))
+        val picked = VoiceFix.pickBestCandidate(listOf("do link o play", "duolingo daily streak"))
+        assertEquals("duolingo daily streak", picked)
+
+        // 2. Matiks offline math solver (pure JVM unit checks)
+        val add = StreakPilot.extractAndSolveMath(listOf("Score 10", "12 + 7 = ?"))!!
+        assertEquals("19", add.answerText)
+        val mul = StreakPilot.extractAndSolveMath(listOf("8 × 9"))!!
+        assertEquals("72", mul.answerText)
+        val div = StreakPilot.extractAndSolveMath(listOf("72 ÷ 8 = ?"))!!
+        assertEquals("9", div.answerText)
+        val cmp = StreakPilot.extractAndSolveMath(listOf("45 ? 19"))!!
+        assertEquals(">", cmp.answerText)
+        val sq = StreakPilot.extractAndSolveMath(listOf("12²"))!!
+        assertEquals("144", sq.answerText)
+        assertNull(StreakPilot.extractAndSolveMath(listOf("12:30", "2026-12-27")))
+
+        // 3. Game promo & payment safety guard
+        assertTrue(StreakPilot.isBlockedGamePromo("Try Super Duolingo Free"))
+        assertTrue(StreakPilot.isBlockedGamePromo("Buy 1200 Gems ₹199"))
+        assertTrue(StreakPilot.isBlockedGamePromo("Watch Ad for hearts"))
+        assertFalse(StreakPilot.isBlockedGamePromo("Start Lesson"))
+        assertFalse(StreakPilot.isBlockedGamePromo("Continue"))
+
+        // 4. Task Box, Sidebar, immediate & scheduled streak commands
+        val tb = Local.parse("taskbox kholo", "hinglish")!!
+        assertEquals("task_box", tb.getJSONArray("actions").getJSONObject(0).getString("type"))
+
+        val sbOn = Local.parse("side bar alag chalao", "hinglish")!!
+        assertEquals("sidebar_on", sbOn.getJSONArray("actions").getJSONObject(0).getString("type"))
+
+        val sbOff = Local.parse("sidebar band karo", "hinglish")!!
+        assertEquals("sidebar_off", sbOff.getJSONArray("actions").getJSONObject(0).getString("type"))
+
+        val stopPilot = Local.parse("duolingo pilot band karo", "hinglish")!!
+        assertEquals("pilot_stop", stopPilot.getJSONArray("actions").getJSONObject(0).getString("type"))
+
+        val nowPlay = Local.parse("dualingo aur matics mein daily game khelkar strik puri karni hai", "hinglish")!!
+        val npAct = nowPlay.getJSONArray("actions").getJSONObject(0)
+        assertEquals("streak_play", npAct.getString("type"))
+        assertEquals("duolingo,matiks", npAct.getString("apps"))
+
+        val baseCal = Calendar.getInstance().apply {
+            set(2026, Calendar.DECEMBER, 27, 7, 0, 0)
+            set(Calendar.MILLISECOND, 0)
+        }
+        val sched = Local.parse("roz subah 8 baje duolingo aur matiks daily streak puri karo", "hinglish", nowMs = baseCal.timeInMillis)!!
+        val scAct = sched.getJSONArray("actions").getJSONObject(0)
+        assertEquals("schedule", scAct.getString("type"))
+        assertEquals("2026-12-27T08:00", scAct.getString("when"))
+        val taskObj = scAct.getJSONObject("task")
+        assertEquals("streak_play", taskObj.getString("type"))
+        assertEquals("duolingo,matiks", taskObj.getString("apps"))
+        assertEquals("daily", taskObj.getString("repeat"))
+
+        // 5. Nano Banana 2 routing (handles "bano banana 2" ASR typo!)
+        val nb = Local.parse("bano banana 2 se red sports car image banao", "hinglish")!!
+        val nbAct = nb.getJSONArray("actions").getJSONObject(0)
+        assertEquals("generate_image", nbAct.getString("type"))
+        assertEquals("nano_banana", nbAct.getString("engine"))
+        assertTrue(nbAct.getString("prompt").contains("red sports car"))
+    }
 }

@@ -1,8 +1,27 @@
-# Sarvesh v2.9.3 — Studio Offline-First Android Assistant
+# Sarvesh v2.9.4 — Studio Offline-First Android Assistant
 
-Sarvesh v2.9.3 ek **offline-first personal Android assistant** hai jo bina API key ke fast commands, Spotify auto-play, multi-window WhatsApp auto-send, AI chat co-pilot, self-learning custom rules (`SelfConfig`), live microphone waveform, custom crimson S-core icon, Away Mode Auto-DM, battery charge alerts, Job Helper, PC routines, File Desk & HTML sandbox, Photo/File attach + Image Studio, aur optional on-device `llama.cpp` (Qwen2.5 1.5B GGUF) ko ek unique **Red & Light Studio UI** mein jodta hai.
+Sarvesh v2.9.4 ek **offline-first personal Android assistant** hai jo bina API key ke fast commands, **Task Box & Daily Streaks (Duolingo/Matiks)**, **independent Floating Edge Sidebar**, **Nano Banana 2 (cloud AI) + upgraded Offline HD Image Studio**, **VoiceFix Hinglish ASR accuracy**, Spotify auto-play, multi-window WhatsApp auto-send, AI chat co-pilot, `SelfConfig` custom rules, Away Mode Auto-DM, battery charge alerts, File Desk, aur optional on-device `llama.cpp` (Qwen2.5 1.5B GGUF) ko ek unique **Red & Light Studio UI** mein jodta hai.
 
-## New in v2.9.3 (Real-Device Fixes + Co-Pilot + Self-Learning)
+## New in v2.9.4 (Task Box, Streaks, Edge Sidebar, Nano Banana 2 & Better Hearing)
+
+- **Task Box & Daily Streak Control Center (`TaskBoxActivity` + upgraded `Tasks.kt`)**
+  - Visual queue with exact `TimePickerDialog` scheduling, `Daily`/`Weekly`/`Once` repeat, status pills (`DONE`/`CHECK`/`RUN`), **`Run Now`**, WakeLock reliability, aur recurring re-arming **before** execution (taaki agle din ka streak alarm kabhi miss na ho).
+  - Survives reboot, APK updates (`MY_PACKAGE_REPLACED`), aur timezone changes.
+  - Voice: `"task box kholo"`, `"roz subah 8 baje duolingo aur matiks daily streak puri karo"`.
+- **StreakPilot for Duolingo & Matiks (`StreakPilot.kt`)**
+  - Daily streak counter (`DONE TODAY` / `PENDING`), queue launch (`duolingo,matiks`), safe menu auto-advance (`Start`/`Continue`/`Next`/`Play` — **Super/Max/Free Trial/Buy/UPI/Ads strictly blocked**).
+  - **Offline Matiks Math Solver:** reads visible arithmetic/comparison expressions (`12 + 7 = ?`, `8 × 9`, `72 ÷ 8`, `45 ? 19`, `12²`, `√81`), solves in 0 ms offline, and taps matching choice button when readable via Accessibility.
+  - *Honest note:* Login/CAPTCHA/anti-bot gates bypass nahi kiye jate; custom Canvas/WebGL games ya Duolingo audio/translation quizzes par Sarvesh honestly alert karta hai aur screen-read/streak tracking deta hai.
+- **Independent Floating Edge Sidebar (`FloatingSidebarService.kt`)**
+  - Draggable crimson pill docked on screen edge over **ANY app** (`SYSTEM_ALERT_WINDOW`). Expand for 1-tap **Mic**, **Task Box**, **Duolingo**, **Matiks**, **Read Screen**, **Stop Active Pilot**, aur **Open App**. Voice: `"sidebar on"` / `"sidebar band karo"`.
+- **Nano Banana 2 (AI Image) + Upgraded Offline HD Studio (`MediaStudio.kt` + `ImageStudioActivity.kt`)**
+  - Dual-mode studio: **Offline HD** (7 styles incl. `Aurora` & `Gold`, dual radial mesh glow, bokeh orbs, diagonal glass sheen, gallery border & text shadows — 100% offline/free) + **Nano Banana 2 (AI)** (`gemini-nano-banana-2.1` → `gemini-3.1-flash-image` → `gemini-2.5-flash-image` + reference photo editing).
+  - *Honest note:* Cloud Nano Banana 2 API ke liye internet aur paid-tier image billing wali Gemini API key chahiye; 6 GB phone par locally diffusion impractical hai.
+- **Improved Hearing & Hinglish ASR (`VoiceFix.kt`)**
+  - Auto-corrects common Indian-accent/Devanagari mishearings (`dualingo`→`duolingo`, `matics`/`matrix`→`matiks`, `strike`→`streak`, `bano banana`→`nano banana 2`, `spotyfy`/`funk`→`spotify`/`phonk`, `side bar`→`sidebar`).
+  - Top-5 candidate ranking, Android 13+ **`EXTRA_BIASING_STRINGS`**, longer natural pause tolerance (`1500ms`/`1100ms`/`1200ms`), 260ms TTS echo guard, aur `ERROR_NETWORK` offline retry.
+
+## Previous in v2.9.3 (Real-Device Fixes + Co-Pilot + Self-Learning)
 
 - **Spotify / YT Music / JioSaavn Auto-Play**
   - `"Spotify on kar phonk song play"` ab blind media-key dabane ke bajay Spotify kholta hai, `MEDIA_PLAY_FROM_SEARCH` / `spotify:search:` bhejta hai, aur Accessibility se **Play** / top result tap karta hai (YT Music / YouTube fallback ke saath).

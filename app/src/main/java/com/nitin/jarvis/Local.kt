@@ -59,7 +59,8 @@ object Local {
         nowMs: Long = System.currentTimeMillis(),
         defaultMsgChannel: String = "whatsapp"
     ): JSONObject? {
-        val t0 = normalizeDigits(raw.lowercase(Locale.ROOT).trim())
+        val normRaw = VoiceFix.normalize(raw)
+        val t0 = normalizeDigits(normRaw.lowercase(Locale.ROOT).trim())
         val t = ytRx.replace(t0, "youtube")
         if (t.isEmpty()) return null
         val hi = lang == "hi"
@@ -146,13 +147,38 @@ object Local {
             }
         }
 
+        // 3b. Task Box, Independent Edge Sidebar & StreakPilot controls
+        if (hasSub("task box", "streak box", "task dashboard")) {
+            return res(act("task_box"), say = "")
+        }
+        if (hasSub("sidebar", "floating bar", "edge bar")) {
+            return if (hasWord("off", "band", "stop", "hide", "hato", "hatao", "बंद", "हटाओ")) {
+                res(act("sidebar_off"), say = "")
+            } else {
+                res(act("sidebar_on"), say = "")
+            }
+        }
+        if ((hasWord("pilot", "game", "streak", "duolingo", "matiks") && hasWord("stop", "band", "roko", "rok", "off", "बंद", "रोको"))) {
+            return res(act("pilot_stop"), say = "")
+        }
+
         // 4. Offline natural-language scheduler (no API key needed!)
         val isTeachPhrase = t.startsWith("jab main") || t.startsWith("whenever i say") || t.startsWith("जब मैं") ||
             t.startsWith("seekho") || t.startsWith("sikho") || t.startsWith("सीखो")
         if (!isTeachPhrase) {
-            parseSchedule(t, ws, raw, nowMs, hi)?.let { sched ->
+            parseSchedule(t, ws, normRaw, nowMs, hi)?.let { sched ->
                 return res(sched, say = "")
             }
+        }
+
+        // 4b. Immediate Duolingo / Matiks daily streak launch (when no clock time / schedule was matched)
+        val hasDuo = hasSub("duolingo")
+        val hasMat = hasSub("matiks")
+        if ((hasDuo || hasMat) && !hasSub("open_app") && !hasWord("uninstall", "delete")) {
+            val apps = mutableListOf<String>()
+            if (hasDuo) apps.add("duolingo")
+            if (hasMat) apps.add("matiks")
+            return res(act("streak_play").put("apps", apps.joinToString(",")), say = "")
         }
 
         // 5. Offline personal memory: user name & notes
@@ -182,7 +208,7 @@ object Local {
         }
 
         // 2b. Self-adaptation & Custom Rules ("jab main gym kahun to volume 90 karo", "ab se Hindi mein bolo", "bina pooche message bhejo")
-        parseSelfCommand(t, raw, ws, wordSet)?.let { return res(it, say = "") }
+        parseSelfCommand(t, normRaw, wordSet)?.let { return res(it, say = "") }
 
         // 2c. Active AI Chat reply ("reply web html game", "jawab do yes build it")
         val replyM = Regex("^(?:reply|jawab\\s+do|jawab|ismein\\s+likho|chat\\s+mein\\s+likho|wahan\\s+likho|जवाब\\s+दो|रिप्लाई)\\s*[:\\-]?\\s*(.+)", RegexOption.IGNORE_CASE).find(raw.trim())
@@ -267,23 +293,32 @@ object Local {
             return res(act("file_desk"), say = "")
         }
 
-        // 6g2. Offline Image Studio & graphic creator ("image banao", "poster banao ...", "logo banao ...", "wallpaper banao")
-        if ((hasWord("image", "photo", "poster", "logo", "wallpaper", "banner", "card", "इमेज", "फोटो", "पोस्टर", "लोगो", "वॉलपेपर") &&
+        // 6g2. Dual-mode Image Studio & Nano Banana 2 AI Creator
+        val wantsNanoBanana = hasSub("nano banana", "banana 2", "ai image", "ai photo", "realistic image", "realistic photo")
+        if (wantsNanoBanana ||
+            (hasWord("image", "photo", "poster", "logo", "wallpaper", "banner", "card", "इमेज", "फोटो", "पोस्टर", "लोगो", "वॉलपेपर") &&
                 hasWord("banao", "bana", "create", "generate", "design", "draw", "studio", "बनाओ", "बना", "क्रिएट", "डिज़ाइन")) ||
             hasSub("image studio", "photo studio")) {
-            val title = raw.trim().replace(
-                Regex("(?:image|photo|poster|logo|wallpaper|banner|card|studio|banao|bana|create|generate|design|draw|ek|meri|mere|mera|ka|ki|ke|for|of|with|please|इमेज|फोटो|पोस्टर|लोगो|वॉलपेपर|बनाओ|बना)", RegexOption.IGNORE_CASE),
+            val engine = if (wantsNanoBanana) "nano_banana" else "offline"
+            val title = normRaw.trim().replace(
+                Regex("(?:nano\\s+banana\\s*2?|banana\\s*2?|realistic|ai\\s+image|ai\\s+photo|image|photo|poster|logo|wallpaper|banner|card|studio|banao|bana|create|generate|design|draw|se|mein|jaise|jaisi|ek|meri|mere|mera|ka|ki|ke|for|of|with|please|इमेज|फोटो|पोस्टर|लोगो|वॉलपेपर|बनाओ|बना)", RegexOption.IGNORE_CASE),
                 " "
             ).replace(Regex("\\s+"), " ").trim()
             return if (title.length >= 2 && !hasSub("image studio", "photo studio")) {
-                res(act("generate_image").put("prompt", title).put("kind", when {
-                    hasWord("wallpaper", "वॉलपेपर") -> "wallpaper"
-                    hasWord("banner") -> "banner"
-                    hasWord("logo", "लोगो") -> "logo"
-                    else -> "poster"
-                }), say = "")
+                res(
+                    act("generate_image")
+                        .put("prompt", title)
+                        .put("engine", engine)
+                        .put("kind", when {
+                            hasWord("wallpaper", "वॉलपेपर") -> "wallpaper"
+                            hasWord("banner") -> "banner"
+                            hasWord("logo", "लोगो") -> "logo"
+                            else -> "poster"
+                        }),
+                    say = ""
+                )
             } else {
-                res(act("image_studio").put("prompt", title), say = "")
+                res(act("image_studio").put("prompt", title).put("engine", engine), say = "")
             }
         }
 
@@ -542,7 +577,7 @@ object Local {
             .put("watch", true)
     }
 
-    private fun parseSelfCommand(t: String, raw: String, ws: List<String>, wordSet: Set<String>): JSONObject? {
+    private fun parseSelfCommand(t: String, raw: String, wordSet: Set<String>): JSONObject? {
         fun has(vararg w: String) = w.any { x -> if (x.contains(' ')) t.contains(x) else x in wordSet }
 
         // Teach custom rule: "jab main <trigger> kahun to <action> karna" or "seekho: <trigger> matlab <action>"
@@ -757,11 +792,14 @@ object Local {
         val waW = t.contains("whatsapp") || t.contains("व्हाट्सएप") || t.contains("व्हाट्सऐप")
         val smsW = has("sms", "message", "msg", "मैसेज", "एसएमएस")
         val isPostRemind = has("instagram", "insta", "facebook", "fb", "reel", "post", "इंस्टाग्राम", "फेसबुक")
+        val hasDuo = t.contains("duolingo")
+        val hasMat = t.contains("matiks")
+        val isStreakTask = hasDuo || hasMat
         val isSchedCue = has("baad", "बाद", "kal", "कल", "parso", "परसों", "roz", "रोज", "daily", "weekly", "har", "हर", "baje", "बजे", "at")
 
         if (!isSchedCue) return null
-        if (!remindTrigger && !waW && !smsW && !isPostRemind) return null
-        if (has("alarm", "अलार्म") && !remindTrigger) return null
+        if (!remindTrigger && !waW && !smsW && !isPostRemind && !isStreakTask) return null
+        if (has("alarm", "अलार्म") && !remindTrigger && !isStreakTask) return null
 
         val cal = Calendar.getInstance().apply { timeInMillis = nowMs }
         cal.set(Calendar.SECOND, 0)
@@ -831,6 +869,18 @@ object Local {
 
         val whenStr = SimpleDateFormat("yyyy-MM-dd'T'HH:mm", Locale.US).format(Date(cal.timeInMillis))
         val task = JSONObject()
+
+        if (isStreakTask && !waW && !smsW) {
+            val apps = mutableListOf<String>()
+            if (hasDuo) apps.add("duolingo")
+            if (hasMat) apps.add("matiks")
+            val label = apps.joinToString(" + ") { it.replaceFirstChar { ch -> ch.titlecase(Locale.ROOT) } }
+            task.put("type", "streak_play")
+                .put("apps", apps.joinToString(","))
+                .put("box_title", "$label Daily Streak")
+            if (repeat.isNotEmpty()) task.put("repeat", repeat)
+            return JSONObject().put("type", "schedule").put("when", whenStr).put("task", task)
+        }
 
         if (waW || smsW) {
             val iKo = ws.indexOfFirst { it == "ko" || it == "को" }
