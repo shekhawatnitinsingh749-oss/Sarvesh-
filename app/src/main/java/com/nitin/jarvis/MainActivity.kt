@@ -83,6 +83,8 @@ class MainActivity : Activity() {
     private lateinit var watchStatusTv: TextView
     private lateinit var autoDmBadgeTv: TextView
     private lateinit var waAccBadgeTv: TextView
+    private lateinit var waDiagTv: TextView
+    private lateinit var rulesCountTv: TextView
     private lateinit var memCountTv: TextView
     private lateinit var input: EditText
     private lateinit var key: EditText
@@ -207,10 +209,27 @@ class MainActivity : Activity() {
             autoDmBadgeTv.background = UiTheme.round(this, if (nlOk) UiTheme.EMERALD_BG else UiTheme.AMBER_BG, 10)
         }
         if (::waAccBadgeTv.isInitialized) {
-            val a11yOk = JarvisAccessibility.isEnabledInSettings(this)
-            waAccBadgeTv.text = if (a11yOk) "Accessibility: ON" else "Accessibility: OFF"
-            waAccBadgeTv.setTextColor(if (a11yOk) UiTheme.EMERALD else UiTheme.AMBER)
-            waAccBadgeTv.background = UiTheme.round(this, if (a11yOk) UiTheme.EMERALD_BG else UiTheme.AMBER_BG, 10)
+            val enabledInSettings = JarvisAccessibility.isEnabledInSettings(this)
+            val connected = JarvisAccessibility.inst != null
+            val (txt, fg, bg) = when {
+                connected -> Triple("Accessibility: CONNECTED", UiTheme.EMERALD, UiTheme.EMERALD_BG)
+                enabledInSettings -> Triple("Accessibility: DISCONNECTED — toggle OFF/ON!", UiTheme.RED, UiTheme.SOFT_RED)
+                else -> Triple("Accessibility: OFF", UiTheme.AMBER, UiTheme.AMBER_BG)
+            }
+            waAccBadgeTv.text = txt
+            waAccBadgeTv.setTextColor(fg)
+            waAccBadgeTv.background = UiTheme.round(this, bg, 10)
+        }
+        if (::waDiagTv.isInitialized) {
+            waDiagTv.text = "Last diag: ${JarvisAccessibility.lastActionDiag}"
+        }
+        if (::rulesCountTv.isInitialized) {
+            val rules = SelfConfig.listRules(this)
+            rulesCountTv.text = if (rules.isEmpty()) {
+                "Learned Rules: 0  •  Try: \"jab main gym kahun to volume 90 karo aur spotify par phonk play karo\""
+            } else {
+                "Learned Rules: ${rules.size}\n" + rules.take(4).mapIndexed { i, (tr, ac) -> "${i + 1}. \"$tr\" → $ac" }.joinToString("\n")
+            }
         }
         if (::watchStatusTv.isInitialized) {
             watchStatusTv.text = AppWatch.summary()
@@ -297,6 +316,9 @@ class MainActivity : Activity() {
                 refreshStatusPill()
                 if (::watchStatusTv.isInitialized && settings.visibility == View.VISIBLE) {
                     watchStatusTv.text = AppWatch.summary()
+                }
+                if (::waDiagTv.isInitialized && settings.visibility == View.VISIBLE) {
+                    waDiagTv.text = "Last diag: ${JarvisAccessibility.lastActionDiag}"
                 }
                 uiHandler.postDelayed(this, 2500L)
             }
@@ -475,7 +497,7 @@ class MainActivity : Activity() {
             layoutParams = lp
         }
         val yesBtn = Button(this).apply {
-            text = "Haan, bhejo"
+            text = "Send Now (Bhejo)"
             isAllCaps = false
             textSize = 12.5f
             setTextColor(UiTheme.WHITE)
@@ -487,7 +509,7 @@ class MainActivity : Activity() {
             }
         }
         val noBtn = Button(this).apply {
-            text = "Nahi, radd"
+            text = "Cancel"
             isAllCaps = false
             textSize = 12.5f
             setTextColor(UiTheme.RED)
@@ -500,6 +522,29 @@ class MainActivity : Activity() {
         }
         row.addView(yesBtn, LinearLayout.LayoutParams(-2, dp(38)))
         row.addView(noBtn, LinearLayout.LayoutParams(-2, dp(38)).apply { leftMargin = dp(8) })
+        msgBox.addView(row)
+        scrollDown()
+    }
+
+    private fun addAccessibilityFixButton() {
+        val row = LinearLayout(this).apply {
+            orientation = LinearLayout.HORIZONTAL
+            val lp = LinearLayout.LayoutParams(-2, -2)
+            lp.setMargins(dp(14), dp(2), dp(14), dp(8))
+            layoutParams = lp
+        }
+        val btn = Button(this).apply {
+            text = "Open Accessibility (OFF → ON)"
+            isAllCaps = false
+            textSize = 12f
+            setTextColor(UiTheme.WHITE)
+            background = UiTheme.gradientRound(this@MainActivity, UiTheme.RED_LIGHT, UiTheme.RED, 14)
+            setPadding(dp(14), 0, dp(14), 0)
+            setOnClickListener {
+                startActivity(Intent(Settings.ACTION_ACCESSIBILITY_SETTINGS))
+            }
+        }
+        row.addView(btn, LinearLayout.LayoutParams(-2, dp(36)))
         msgBox.addView(row)
         scrollDown()
     }
@@ -734,8 +779,16 @@ class MainActivity : Activity() {
         val attach = pendingAttachment
         clearAttachment()
 
-        // Multi-command chain support ("torch on karo aur phir battery batao")
+        // Self-learned custom rules ("jab main gym kahun to volume 90 karo aur spotify par phonk play karo")
         if (attach == null && Pending.draft == null && Pending.action == null) {
+            val ruleAct = SelfConfig.matchRule(this, q)
+            if (ruleAct != null) {
+                bubble("u", q, persist = true)
+                log("Rule matched → $ruleAct")
+                val rParts = Workflows.splitChainedCommand(ruleAct, splitOnAur = true)
+                for (part in rParts) processSingle(part, null, showUserBubble = false)
+                return
+            }
             val parts = Workflows.splitChainedCommand(q)
             if (parts.size > 1) {
                 bubble("u", q, persist = true)
@@ -827,8 +880,17 @@ class MainActivity : Activity() {
                     }
                     val acts = out.optJSONArray("actions")
                     val results = ArrayList<String>()
-                    if (acts != null) for (i in 0 until acts.length()) results.add(Actions.run(this, acts.getJSONObject(i), lg))
-                    val okSay = ContextTracker.humanAck(lg, MemoryStore.getUserName(this), "done")
+                    var selfChanged = false
+                    if (acts != null) for (i in 0 until acts.length()) {
+                        val ao = acts.getJSONObject(i)
+                        if (ao.optString("type") == "self_setting") selfChanged = true
+                        results.add(Actions.run(this, ao, lg))
+                    }
+                    if (selfChanged) {
+                        applyTts(force = true)
+                        if (settings.visibility == View.VISIBLE) refreshLiveDashboard()
+                    }
+                    val okSay = ContextTracker.humanAck(effLang(), MemoryStore.getUserName(this), "done")
                     val (say, det) = Actions.sayAndDetail(results, out.optString("say", okSay), out.optString("detail"))
 
                     if (say.startsWith("IMG:")) {
@@ -844,6 +906,8 @@ class MainActivity : Activity() {
                         addDraftButtons(out.optString("draft_channel", defChannel))
                     } else if (results.any { it.startsWith("?") }) {
                         addConfirmButtons()
+                    } else if (JarvisAccessibility.inst == null && (say.contains("Accessibility", true) || say.contains("एक्सेसिबिलिटी"))) {
+                        addAccessibilityFixButton()
                     }
                     if (!isLocal || out.optString("source") == "local_llm") {
                         val keep = JSONObject(out.toString()); keep.remove("detail")
@@ -1198,7 +1262,7 @@ class MainActivity : Activity() {
             scCol.addView(this)
         }
         TextView(this).apply {
-            text = "Sarvesh v2.9.1 • Offline, Mic, Away & AI"; textSize = 10f; setTextColor(UiTheme.MUTED)
+            text = "Sarvesh v2.9.3 • Offline, Spotify, Co-Pilot & Rules"; textSize = 10f; setTextColor(UiTheme.MUTED)
             scCol.addView(this)
         }
         settingsHeader.addView(scCol, LinearLayout.LayoutParams(0, -2, 1f).apply { leftMargin = dp(10) })
@@ -1308,10 +1372,15 @@ class MainActivity : Activity() {
         }
 
         // === 2. MESSAGING & AUTO-SEND ===
-        val cMsg = studioCard(sp, R.drawable.ic_chat, "Smart Messaging & Auto-Send", "Direct deep-link + fast WhatsApp polling")
+        val cMsg = studioCard(sp, R.drawable.ic_chat, "Smart Messaging & Auto-Send", "Multi-window + gesture WhatsApp auto-send")
         waAccBadgeTv = TextView(this).apply {
             textSize = 10.5f; typeface = Typeface.DEFAULT_BOLD; setPadding(dp(8), dp(3), dp(8), dp(3))
-            cMsg.addView(this, LinearLayout.LayoutParams(-2, -2).apply { bottomMargin = dp(8) })
+            cMsg.addView(this, LinearLayout.LayoutParams(-2, -2).apply { bottomMargin = dp(4) })
+        }
+        waDiagTv = TextView(this).apply {
+            text = "Last diag: ${JarvisAccessibility.lastActionDiag}"
+            textSize = 10.5f; setTextColor(UiTheme.MUTED)
+            cMsg.addView(this, LinearLayout.LayoutParams(-1, -2).apply { bottomMargin = dp(8) })
         }
         val curCh = p.getString("default_msg_channel", "whatsapp") ?: "whatsapp"
         cMsg.addView(UiTheme.segmentedPills(this, listOf("Default: WhatsApp", "Default: SMS"), if (curCh == "sms") 1 else 0) { pos ->
@@ -1566,6 +1635,22 @@ class MainActivity : Activity() {
         cStudio.addView(customRoutineBox)
         refreshRoutineList()
 
+        // === 8c. SELF-LEARNING & CUSTOM RULES ===
+        val cSelf = studioCard(sp, R.drawable.ic_bolt, "Self-Learning & Custom Rules", "Bol kar apna rule sikhao ya setting badlo")
+        rulesCountTv = TextView(this).apply {
+            textSize = 11.5f; setTextColor(UiTheme.MUTED)
+            cSelf.addView(this)
+        }
+        twoCol(cSelf,
+            actionBtn("View Config & Rules", UiTheme.RED, UiTheme.WHITE) {
+                showChat(); process("apne rules dikhao")
+            },
+            actionBtn("Clear Rules") {
+                SelfConfig.clearRules(this); refreshLiveDashboard()
+                Toast.makeText(this, "Saare custom rules hata diye!", Toast.LENGTH_SHORT).show()
+            }
+        )
+
         // === 9. NOTES, MEMORY & TASKS ===
         val cMem = studioCard(sp, R.drawable.ic_note, "Notes, Tasks & Auto-DM Log")
         memCountTv = TextView(this).apply { textSize = 12f; setTextColor(UiTheme.MUTED); cMem.addView(this) }
@@ -1640,6 +1725,8 @@ class MainActivity : Activity() {
         }
         val chipRow = LinearLayout(this).apply { orientation = LinearLayout.HORIZONTAL }
         val chips = listOf(
+            "Phonk" to "spotify on kar phonk song play",
+            "Rules" to "apne rules dikhao",
             "Image" to "image studio",
             "File Desk" to "file desk kholo",
             "Morning" to "morning routine",
@@ -1648,6 +1735,7 @@ class MainActivity : Activity() {
             "Away Mode" to "away mode on",
             "80% Alert" to "80% charge ho jaye to batana",
             "Claude" to "claude se calculator app banana hai",
+            "Watch Chat" to "is chat par dhyan rakho jo poocha wo bata dena",
             "Resume" to "resume banao",
             "Torch ON" to "torch on",
             "Torch OFF" to "torch off",

@@ -59,14 +59,23 @@ object Workflows {
             .filter { it.isNotBlank() }
 
     // Split natural chained commands like "torch on karo aur phir battery batao"
-    fun splitChainedCommand(raw: String): List<String> {
+    fun splitChainedCommand(raw: String, splitOnAur: Boolean = false): List<String> {
         val trimmed = raw.trim()
         if (trimmed.contains(';')) return splitSteps(trimmed)
         val low = trimmed.lowercase(Locale.ROOT)
-        // Do NOT split message/note/claude prompts that naturally contain "aur"
-        val skipSplit = listOf("message", "msg", "whatsapp", "sms", "yaad rakho", "note", "claude", "chatgpt", "gemini", "yaad dilao", "remind", "resume", "cover letter", "type ", "likho ")
+        // Do NOT split message/note/claude/rule-teach prompts that naturally contain "aur"
+        val skipSplit = listOf(
+            "message", "msg", "whatsapp", "sms", "yaad rakho", "note", "claude", "chatgpt", "gemini",
+            "yaad dilao", "remind", "resume", "cover letter", "type ", "likho ",
+            "jab main", "whenever i say", "जब मैं", "seekho", "sikho", "सीखो", "learn rule"
+        )
         if (skipSplit.any { low.contains(it) }) return listOf(trimmed)
-        val parts = trimmed.split(Regex("\\s+(?:aur\\s+phir|aur\\s+fir|phir|fir|and\\s+then|then|फिर|और\\s+फिर)\\s+", RegexOption.IGNORE_CASE))
+        val rx = if (splitOnAur) {
+            Regex("\\s+(?:aur\\s+phir|aur\\s+fir|phir|fir|and\\s+then|then|aur|and|फिर|और\\s+फिर|और)\\s+", RegexOption.IGNORE_CASE)
+        } else {
+            Regex("\\s+(?:aur\\s+phir|aur\\s+fir|phir|fir|and\\s+then|then|फिर|और\\s+फिर)\\s+", RegexOption.IGNORE_CASE)
+        }
+        val parts = trimmed.split(rx)
             .map { it.trim() }
             .filter { it.length >= 2 }
         return if (parts.size in 2..5) parts else listOf(trimmed)

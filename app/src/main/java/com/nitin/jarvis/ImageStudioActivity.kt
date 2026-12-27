@@ -42,8 +42,10 @@ class ImageStudioActivity : Activity() {
             isAppearanceLightStatusBars = true
             isAppearanceLightNavigationBars = true
         }
-        @Suppress("DEPRECATION") window.statusBarColor = UiTheme.BG
-        @Suppress("DEPRECATION") window.navigationBarColor = UiTheme.BG
+        @Suppress("DEPRECATION")
+        window.statusBarColor = UiTheme.BG
+        @Suppress("DEPRECATION")
+        window.navigationBarColor = UiTheme.BG
 
         val initTitle = intent.getStringExtra("prompt").orEmpty().ifBlank { "Sarvesh V2.9" }
 

@@ -18,6 +18,7 @@ import android.os.Handler
 import android.os.Looper
 import android.provider.AlarmClock
 import android.provider.ContactsContract
+import android.provider.MediaStore
 import android.provider.Settings
 import android.telecom.TelecomManager
 import android.telephony.SmsManager
@@ -204,11 +205,11 @@ object Actions {
         return "?" + q
     }
 
-    // Smart fast polling for WhatsApp Send button instead of blind 3.5s delay
+    // Smart fast polling for WhatsApp Send button across all windows (past Gboard/IME) with gesture tap fallback
     private fun pollWhatsAppSend(onDone: (Boolean) -> Unit) {
         val handler = Handler(Looper.getMainLooper())
         var tries = 0
-        val maxTries = 22 // ~5.5 seconds max, stops immediately once clicked!
+        val maxTries = 28 // ~6.5 seconds max, stops immediately once clicked!
         val task = object : Runnable {
             override fun run() {
                 tries++
@@ -218,13 +219,22 @@ object Actions {
                     return
                 }
                 if (tries < maxTries) {
-                    handler.postDelayed(this, 240L)
+                    handler.postDelayed(this, 220L)
                 } else {
                     onDone(false)
                 }
             }
         }
-        handler.postDelayed(task, 350L)
+        handler.postDelayed(task, 300L)
+    }
+
+    private fun accFixMsg(c: Context, hi: Boolean, offEn: String, offHi: String): String {
+        return if (JarvisAccessibility.isEnabledInSettings(c)) {
+            if (hi) "Accessibility Settings में ON है पर service disconnected है — Settings में OFF करके दोबारा ON कीजिए!"
+            else "Accessibility Settings mein ON hai par service disconnected hai — toggle OFF karke dubara ON karo!"
+        } else {
+            if (hi) offHi else offEn
+        }
     }
 
     @Suppress("DEPRECATION")
@@ -232,7 +242,7 @@ object Actions {
         val hi = lang == "hi"
         fun m(en: String, h: String) = if (hi) h else en
         val acc = JarvisAccessibility.inst
-        fun off() = "!" + m("Accessibility ON karo", "एक्सेसिबिलिटी चालू कीजिए")
+        fun off() = "!" + accFixMsg(c, hi, "Accessibility ON karo", "एक्सेसिबिलिटी चालू कीजिए")
         val prefs = c.getSharedPreferences("j", Context.MODE_PRIVATE)
         val sure = a.optBoolean("confirmed") || (prefs.getBoolean("direct_send", false) && a.optBoolean("exact_match"))
 
@@ -353,6 +363,8 @@ object Actions {
                     }
 
                     var num = num0.filter { it.isDigit() }
+                    if (num.startsWith("00")) num = num.substring(2)
+                    if (num.length == 11 && num.startsWith("0")) num = num.substring(1)
                     if (num.length == 10) num = "91$num"
                     ContextTracker.recordMessage(a.optString("target").ifBlank { label }, txt, "whatsapp", num0)
 
@@ -375,13 +387,16 @@ object Actions {
                     if (txt.isNotBlank() && autoSend) {
                         if (JarvisAccessibility.inst != null) {
                             pollWhatsAppSend { clicked ->
-                                if (!clicked) {
-                                    JarvisService.log?.invoke("\u26A0 WhatsApp Send button auto-click nahi hua — bas ek baar Send daba dein.")
+                                if (clicked) {
+                                    JarvisService.log?.invoke("WhatsApp message send ho gaya! (${JarvisAccessibility.lastActionDiag})")
+                                } else {
+                                    JarvisService.log?.invoke("\u26A0 WhatsApp Send button auto-click nahi hua (${JarvisAccessibility.lastActionDiag}) — bas ek baar Send daba dein.")
                                 }
                             }
                             "=" + m("$label ko WhatsApp bhej raha hoon…", "$label को WhatsApp भेज रहा हूँ…")
                         } else {
-                            "=" + m(
+                            "=" + accFixMsg(
+                                c, hi,
                                 "WhatsApp khul gaya hai (draft). Auto-send ke liye Settings mein Accessibility ON karo!",
                                 "WhatsApp खुल गया है (ड्राफ्ट)। ऑटो-सेंड के लिए Settings में एक्सेसिबिलिटी ON कीजिए!"
                             )
@@ -613,9 +628,214 @@ object Actions {
                 "watch_status" -> {
                     "=" + AppWatch.summary()
                 }
+                "play_music" -> {
+                    val app = a.optString("app", "spotify")
+                    val query = a.optString("query").trim()
+                    fun tryPlayFromSearch(pkg: String): Boolean {
+                        if (query.isBlank()) return false
+                        return try {
+                            val pi = Intent(MediaStore.INTENT_ACTION_MEDIA_PLAY_FROM_SEARCH).apply {
+                                setPackage(pkg)
+                                putExtra(SearchManager.QUERY, query)
+                                putExtra(MediaStore.EXTRA_MEDIA_FOCUS, "vnd.android.cursor.item/*")
+                            }
+                            launch(c, pi)
+                            true
+                        } catch (_: Exception) {
+                            false
+                        }
+                    }
+                    when (app) {
+                        "ytmusic" -> {
+                            val pkg = "com.google.android.apps.youtube.music"
+                            if (c.packageManager.getLaunchIntentForPackage(pkg) != null) {
+                                if (!tryPlayFromSearch(pkg)) {
+                                    c.packageManager.getLaunchIntentForPackage(pkg)?.let { launch(c, it) }
+                                }
+                                "=" + m("YT Music par '$query' chala raha hoon!", "YT Music पर '$query' चला रहा हूँ!")
+                            } else {
+                                val u = Uri.parse("https://music.youtube.com/search?q=" + Uri.encode(query))
+                                launch(c, Intent(Intent.ACTION_VIEW, u))
+                                "=" + m("YT Music app nahi mila, browser mein '$query' khol diya!", "YT Music ऐप नहीं मिला, ब्राउज़र में खोल दिया!")
+                            }
+                        }
+                        "saavn" -> {
+                            val pkg = "com.jio.media.jiobeats"
+                            if (c.packageManager.getLaunchIntentForPackage(pkg) != null) {
+                                if (!tryPlayFromSearch(pkg)) {
+                                    c.packageManager.getLaunchIntentForPackage(pkg)?.let { launch(c, it) }
+                                }
+                                "=" + m("JioSaavn par '$query' chala raha hoon!", "JioSaavn पर '$query' चला रहा हूँ!")
+                            } else {
+                                val u = Uri.parse("https://www.jiosaavn.com/search/" + Uri.encode(query))
+                                launch(c, Intent(Intent.ACTION_VIEW, u))
+                                "=" + m("JioSaavn app nahi mila, browser mein '$query' khol diya!", "JioSaavn ऐप नहीं मिला, ब्राउज़र में खोल दिया!")
+                            }
+                        }
+                        else -> {
+                            val spotifyPkg = "com.spotify.music"
+                            if (c.packageManager.getLaunchIntentForPackage(spotifyPkg) != null) {
+                                var started = tryPlayFromSearch(spotifyPkg)
+                                if (!started && query.isNotBlank()) {
+                                    started = try {
+                                        launch(c, Intent(Intent.ACTION_VIEW, Uri.parse("spotify:search:" + Uri.encode(query))).setPackage(spotifyPkg))
+                                        true
+                                    } catch (_: Exception) {
+                                        false
+                                    }
+                                }
+                                if (!started) {
+                                    c.packageManager.getLaunchIntentForPackage(spotifyPkg)?.let { launch(c, it) }
+                                }
+                                if (query.isNotBlank() && JarvisAccessibility.inst != null) {
+                                    val h = Handler(Looper.getMainLooper())
+                                    var tries = 0
+                                    val r = object : Runnable {
+                                        override fun run() {
+                                            tries++
+                                            if (JarvisAccessibility.inst?.clickSpotifyPlay(query) == true) {
+                                                JarvisService.log?.invoke("Spotify par '$query' play kar diya! (${JarvisAccessibility.lastActionDiag})")
+                                                return
+                                            }
+                                            if (tries < 16) h.postDelayed(this, 350L)
+                                        }
+                                    }
+                                    h.postDelayed(r, 900L)
+                                }
+                                ContextTracker.recordApp("Spotify")
+                                val onlineNote = if (!NetworkUtils.isOnline(c)) m(" (offline mode)", " (ऑफलाइन मोड)") else ""
+                                val accNote = if (JarvisAccessibility.inst == null) {
+                                    " " + accFixMsg(c, hi, "Auto-play tap ke liye Accessibility ON karo.", "ऑटो-प्ले टैप के लिए एक्सेसिबिलिटी ON कीजिए।")
+                                } else ""
+                                "=" + m("Spotify khol kar '$query' play kar raha hoon$onlineNote.$accNote", "Spotify खोलकर '$query' चला रहा हूँ$onlineNote.$accNote")
+                            } else {
+                                val ytMusicPkg = "com.google.android.apps.youtube.music"
+                                if (c.packageManager.getLaunchIntentForPackage(ytMusicPkg) != null) {
+                                    if (!tryPlayFromSearch(ytMusicPkg)) {
+                                        c.packageManager.getLaunchIntentForPackage(ytMusicPkg)?.let { launch(c, it) }
+                                    }
+                                    "=" + m("Spotify nahi mila, YT Music par '$query' chala raha hoon!", "Spotify नहीं मिला, YT Music पर '$query' चला रहा हूँ!")
+                                } else {
+                                    val u = Uri.parse("https://www.youtube.com/results?search_query=" + Uri.encode("$query song"))
+                                    try { launch(c, Intent(Intent.ACTION_VIEW, u).setPackage("com.google.android.youtube")) }
+                                    catch (_: Exception) { launch(c, Intent(Intent.ACTION_VIEW, u)) }
+                                    "=" + m("Spotify installed nahi hai, YouTube par '$query' khol diya!", "Spotify इंस्टॉल नहीं है, YouTube पर '$query' खोल दिया!")
+                                }
+                            }
+                        }
+                    }
+                }
+                "ai_reply" -> {
+                    val txt = a.optString("text").trim()
+                    if (txt.isBlank()) return "!" + m("Kya jawab bhejun? Kaho: reply <jawab>", "क्या जवाब भेजूँ?")
+                    (c.getSystemService(Context.CLIPBOARD_SERVICE) as ClipboardManager)
+                        .setPrimaryClip(ClipData.newPlainText("sarvesh_reply", txt))
+                    val targetPkgs = AppWatch.targetPackageSet()
+                    if (acc == null) {
+                        "=" + accFixMsg(
+                            c, hi,
+                            "Jawab clipboard par copy hai — seedha bhejne ke liye Settings mein Accessibility ON karo!",
+                            "जवाब क्लिपबोर्ड पर कॉपी है — सीधे भेजने के लिए एक्सेसिबिलिटी ON कीजिए!"
+                        )
+                    } else if (acc.enterTextInPackage(targetPkgs, txt, autoClickSend = true)) {
+                        "=" + m("Jawab bhej diya: \"$txt\" (${JarvisAccessibility.lastActionDiag})", "जवाब भेज दिया: \"$txt\"")
+                    } else {
+                        "=" + m("Input box nahi mila — jawab clipboard par copy hai, active chat khol kar paste kar dein.", "इनपुट बॉक्स नहीं मिला — जवाब क्लिपबोर्ड पर कॉपी है।")
+                    }
+                }
+                "watch_current" -> {
+                    if (acc == null) return "!" + accFixMsg(
+                        c, hi,
+                        "Active chat par dhyan rakhne ke liye Accessibility ON karo!",
+                        "चैट पर ध्यान रखने के लिए एक्सेसिबिलिटी ON कीजिए!"
+                    )
+                    val snap = acc.snapshotForeground()
+                    val rawPkg = snap?.pkg.orEmpty()
+                    val watchPkg = if (rawPkg == c.packageName) "" else rawPkg
+                    val label = if (watchPkg.isNotBlank()) {
+                        try {
+                            val ai = c.packageManager.getApplicationInfo(watchPkg, 0)
+                            c.packageManager.getApplicationLabel(ai).toString()
+                        } catch (_: Exception) { watchPkg.substringAfterLast('.') }
+                    } else "Chat App"
+                    AppWatch.start(c, label, watchPkg) { alertMsg ->
+                        JarvisService.speakAlert?.invoke(alertMsg)
+                        JarvisService.log?.invoke(alertMsg)
+                    }
+                    if (watchPkg.isBlank()) {
+                        "=" + m("Ab jo bhi chat app khologe us par dhyan rakhunga! Koi sawal pooche to bolkar bata dunga — 'reply <jawab>' kehna.", "अब जो भी चैट ऐप खोलेंगे उस पर ध्यान रखूँगा!")
+                    } else {
+                        "=" + m("$label par dhyan rakh raha hoon! Koi sawal pooche to bolkar bata dunga — 'reply <jawab>' kehna.", "$label पर ध्यान रख रहा हूँ! सवाल पूछे तो बता दूँगा।")
+                    }
+                }
+                "learn_rule" -> {
+                    val trig = a.optString("trigger").trim()
+                    val actCmd = a.optString("action").trim()
+                    val count = SelfConfig.addRule(c, trig, actCmd)
+                    if (count > 0) {
+                        "=" + m("Seekh liya! Jab '$trig' kahoge to '$actCmd' karunga. (Total rules: $count)", "सीख लिया! जब '$trig' कहोगे तो '$actCmd' करूँगा।")
+                    } else {
+                        "!" + m("Rule samajh nahi aaya. Example: jab main gym kahun to volume 90 karo", "रूल समझ नहीं आया।")
+                    }
+                }
+                "list_rules" -> {
+                    val (say, det) = SelfConfig.formatRules(c)
+                    "=" + "$say$DETAIL_SEP$det"
+                }
+                "delete_rule" -> {
+                    val idx = a.optInt("index", -1)
+                    if (SelfConfig.deleteRule(c, idx)) "=" + m("Rule #$idx hata diya.", "रूल #$idx हटा दिया।")
+                    else "!" + m("Rule #$idx nahi mila.", "रूल #$idx नहीं मिला।")
+                }
+                "clear_rules" -> {
+                    SelfConfig.clearRules(c)
+                    "=" + m("Saare custom rules hata diye.", "सारे कस्टम रूल्स हटा दिए।")
+                }
+                "self_setting" -> {
+                    val sk = a.optString("key")
+                    val sv = a.optString("value")
+                    when (sk) {
+                        "lang" -> {
+                            prefs.edit().putString("lang", sv).apply()
+                            val lbl = when (sv) { "hi" -> "Hindi"; "en" -> "English"; else -> "Hinglish" }
+                            "=" + "Theek hai, ab se $lbl mein baat karunga!"
+                        }
+                        "rate" -> {
+                            val rv = sv.toFloatOrNull()?.coerceIn(0.6f, 1.5f) ?: 1.0f
+                            prefs.edit().putFloat("rate", rv).apply()
+                            "=" + "Theek hai, bolne ki speed ${rv}x set kar di!"
+                        }
+                        "nickname" -> {
+                            MemoryStore.setUserName(c, sv)
+                            "=" + "Theek hai $sv, ab se aapko $sv hi kahunga!"
+                        }
+                        "default_msg_channel" -> {
+                            val ch = if (sv == "sms") "sms" else "whatsapp"
+                            prefs.edit().putString("default_msg_channel", ch).apply()
+                            "=" + "Default message app ab ${if (ch == "sms") "SMS" else "WhatsApp"} set kar diya!"
+                        }
+                        "direct_send" -> {
+                            val on = sv == "true"
+                            prefs.edit().putBoolean("direct_send", on).apply()
+                            "=" + if (on) "Direct Send ON kar diya! Exact match par seedha send hoga."
+                            else "Confirmation ON kar diya! Message bhejne se pehle hamesha poochunga."
+                        }
+                        "brain_mode" -> {
+                            val bm = when (sv) {
+                                NetworkUtils.MODE_OFFLINE -> NetworkUtils.MODE_OFFLINE
+                                NetworkUtils.MODE_ONLINE -> NetworkUtils.MODE_ONLINE
+                                else -> NetworkUtils.MODE_AUTO
+                            }
+                            prefs.edit().putString("brain_mode", bm).apply()
+                            "=" + "Brain mode ab ${bm.uppercase(Locale.ROOT)} set ho gaya!"
+                        }
+                        else -> "!" + m("Ye setting samajh nahi aayi", "यह सेटिंग समझ नहीं आई")
+                    }
+                }
                 "ai_handoff" -> {
                     val appName = a.optString("app", "Claude")
                     val prompt = a.optString("prompt").trim()
+                    if (prompt.isNotBlank()) ContextTracker.recordAiPrompt(appName, prompt)
                     val knownPkgs = when (appName.lowercase(Locale.ROOT)) {
                         "claude" -> listOf("com.anthropic.claude")
                         "chatgpt" -> listOf("com.openai.chatgpt")
@@ -653,17 +873,17 @@ object Actions {
                         val r = object : Runnable {
                             override fun run() {
                                 tries++
-                                val okType = JarvisAccessibility.inst?.enterTextInPackage(watchPkgs, prompt, autoClickSend = false) == true
+                                val okType = JarvisAccessibility.inst?.enterTextInPackage(watchPkgs, prompt, autoClickSend = true) == true
                                 if (okType) {
-                                    JarvisService.log?.invoke("$appName mein prompt type ho gaya! Check karke Send daba dein.")
-                                } else if (tries < 14) {
-                                    h.postDelayed(this, 320L)
+                                    JarvisService.log?.invoke("$appName mein prompt bhej diya! (${JarvisAccessibility.lastActionDiag}) Ab sawal/jawab ka dhyan rakh raha hoon.")
+                                } else if (tries < 16) {
+                                    h.postDelayed(this, 300L)
                                 } else {
                                     JarvisService.log?.invoke("$appName khul gaya hai — prompt clipboard par ready hai, paste kar dein.")
                                 }
                             }
                         }
-                        h.postDelayed(r, 700L)
+                        h.postDelayed(r, 650L)
                     }
                     if (a.optBoolean("watch", true)) {
                         AppWatch.start(c, appName, targetPkg) { alertMsg ->
@@ -673,13 +893,14 @@ object Actions {
                     }
                     if (autoTypeOn) {
                         "=" + m(
-                            "$appName khol diya hai, prompt type kar raha hoon aur uska pura dhyan rakh raha hoon!",
-                            "$appName खोल दिया है, प्रॉम्प्ट टाइप कर रहा हूँ और उसका पूरा ध्यान रख रहा हूँ!"
+                            "$appName khol kar prompt bhej raha hoon! Koi sawal pooche to bolkar bataunga — 'reply <jawab>' kehna.",
+                            "$appName खोलकर प्रॉम्प्ट भेज रहा हूँ! कोई सवाल पूछे तो बता दूँगा।"
                         )
                     } else {
-                        "=" + m(
-                            "$appName khol diya hai aur prompt clipboard par copy hai. Auto-type aur poora dhyan rakhne ke liye Accessibility ON karo.",
-                            "$appName खोल दिया है और प्रॉम्प्ट क्लिपबोर्ड पर कॉपी है। ऑटो-टाइप और ध्यान रखने के लिए एक्सेसिबिलिटी ON कीजिए।"
+                        "=" + accFixMsg(
+                            c, hi,
+                            "$appName khol diya hai aur prompt clipboard par copy hai. Auto-send aur poora dhyan rakhne ke liye Accessibility ON karo.",
+                            "$appName खोल दिया है और प्रॉम्प्ट क्लिपबोर्ड पर कॉपी है। ऑटो-सेंड और ध्यान रखने के लिए एक्सेसिबिलिटी ON कीजिए।"
                         )
                     }
                 }

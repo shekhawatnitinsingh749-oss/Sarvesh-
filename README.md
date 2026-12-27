@@ -1,8 +1,22 @@
-# Sarvesh v2.9.2 — Studio Offline-First Android Assistant
+# Sarvesh v2.9.3 — Studio Offline-First Android Assistant
 
-Sarvesh v2.9.2 ek **offline-first personal Android assistant** hai jo bina API key ke fast commands, smart messaging, live microphone waveform, custom crimson S-core icon, Away Mode Auto-DM, battery charge alerts, Claude/AI app watchdog, Job Helper, PC routines, File Desk & HTML sandbox, Photo/File attach + Image Studio, aur optional on-device `llama.cpp` (Qwen2.5 1.5B GGUF) ko ek unique **Red & Light Studio UI** mein jodta hai.
+Sarvesh v2.9.3 ek **offline-first personal Android assistant** hai jo bina API key ke fast commands, Spotify auto-play, multi-window WhatsApp auto-send, AI chat co-pilot, self-learning custom rules (`SelfConfig`), live microphone waveform, custom crimson S-core icon, Away Mode Auto-DM, battery charge alerts, Job Helper, PC routines, File Desk & HTML sandbox, Photo/File attach + Image Studio, aur optional on-device `llama.cpp` (Qwen2.5 1.5B GGUF) ko ek unique **Red & Light Studio UI** mein jodta hai.
 
-## New in v2.9.2 (Human-Like + PC Workspace + Media Studio)
+## New in v2.9.3 (Real-Device Fixes + Co-Pilot + Self-Learning)
+
+- **Spotify / YT Music / JioSaavn Auto-Play**
+  - `"Spotify on kar phonk song play"` ab blind media-key dabane ke bajay Spotify kholta hai, `MEDIA_PLAY_FROM_SEARCH` / `spotify:search:` bhejta hai, aur Accessibility se **Play** / top result tap karta hai (YT Music / YouTube fallback ke saath).
+- **Reliable WhatsApp Auto-Send (Multi-Window + Gesture Tap)**
+  - `findWindowRoot()` ab Gboard/IME keyboard ke neeche asli WhatsApp window dhoondhta hai; `dispatchGesture` 60 ms tap fallback (`canPerformGestures="true"`), Indian `0XXXXXXXXXX` / `00...` number normalization, message verb-stripping fixes (`"Ravi ko message send karo hello"` → `"hello"`), exact `lastActionDiag` Control Center readout, aur chat mein 1-tap **Open Accessibility (OFF → ON)** button.
+  - *Install note:* Update ke baad ek baar **Settings → Accessibility → Sarvesh OFF karke dubara ON** karein taaki Android gesture permission activate kare.
+- **Interactive AI / Chat App Co-Pilot (`AppWatch` + `ai_reply`)**
+  - `"claude mein game banao aur jo poocha wo bata dena"` prompt bhejkar **Send** dabata hai, safe `"Continue generating"` auto-click karta hai, aur app ke pooche hue sawal ko padh kar bolta hai.
+  - Active chat par `"is chat par dhyan rakho"` aur seedha jawab bhejne ke liye `"reply <jawab>"` / `"jawab do <jawab>"`.
+- **Self-Adapting Settings & Custom Rules (`SelfConfig`)**
+  - Bol kar apne rules sikhao: `"jab main gym kahun to volume 90 karo aur spotify par phonk play karo"` → baad mein sirf `"gym"` kaho!
+  - Live setting updates: `"ab se Hindi mein bolo"`, `"ab se mujhe boss kaho"`, `"bina pooche message bhejo"`, `"apne rules dikhao"`.
+
+## Previous in v2.9.2 (Human-Like + PC Workspace + Media Studio)
 
 - **Photo / Image / File Attachment System (`+` button in composer)**
   - Attach photos (`image/*`) or text/code files (`*/*`) directly in chat with live thumbnail preview chip & remove button.

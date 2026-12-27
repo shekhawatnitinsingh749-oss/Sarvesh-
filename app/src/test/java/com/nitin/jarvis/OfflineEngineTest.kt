@@ -312,4 +312,88 @@ class OfflineEngineTest {
         assertTrue(JarvisAccessibility.isBlockedSensitiveClick("Delete Account"))
         assertFalse(JarvisAccessibility.isBlockedSensitiveClick("Next"))
     }
+
+    @Test
+    fun v293SpotifyMessagingCoPilotAndSelfConfigParse() {
+        Pending.draft = null
+        Pending.action = null
+        ContextTracker.clear()
+
+        // Spotify search & play instead of blind media key
+        val spotify = Local.parse("Spotify on kar phonk song play", "hinglish")!!
+        val spAct = spotify.getJSONArray("actions").getJSONObject(0)
+        assertEquals("play_music", spAct.getString("type"))
+        assertEquals("spotify", spAct.getString("app"))
+        assertEquals("phonk", spAct.getString("query"))
+
+        // Spotify pause must NOT turn into searching "pause"
+        val spPause = Local.parse("spotify par gaana roko", "hinglish")!!
+        assertEquals("media", spPause.getJSONArray("actions").getJSONObject(0).getString("type"))
+        assertEquals("pause", spPause.getJSONArray("actions").getJSONObject(0).getString("cmd"))
+
+        // Message parsing without leaked "karo" / colon / word-order bugs
+        val m1 = Local.parse("Ravi ko message send karo hello", "hinglish")!!
+        val m1Act = m1.getJSONArray("actions").getJSONObject(0)
+        assertEquals("whatsapp", m1Act.getString("type"))
+        assertEquals("ravi", m1Act.getString("target"))
+        assertEquals("hello", m1Act.getString("text"))
+
+        val m2 = Local.parse("Ravi ko hello message send karo", "hinglish")!!
+        val m2Act = m2.getJSONArray("actions").getJSONObject(0)
+        assertEquals("ravi", m2Act.getString("target"))
+        assertEquals("hello", m2Act.getString("text"))
+
+        val m3 = Local.parse("Ravi ka message bhejo: namaste", "hinglish")!!
+        val m3Act = m3.getJSONArray("actions").getJSONObject(0)
+        assertEquals("ravi", m3Act.getString("target"))
+        assertEquals("namaste", m3Act.getString("text"))
+
+        // AI Chat Co-Pilot reply & watch_current (and Claude handoff with "jo poocha")
+        val rep = Local.parse("reply web html game", "hinglish")!!
+        val repAct = rep.getJSONArray("actions").getJSONObject(0)
+        assertEquals("ai_reply", repAct.getString("type"))
+        assertEquals("web html game", repAct.getString("text"))
+
+        val watchCur = Local.parse("is chat par dhyan rakho jo poocha wo bata dena", "hinglish")!!
+        assertEquals("watch_current", watchCur.getJSONArray("actions").getJSONObject(0).getString("type"))
+
+        val claudeQ = Local.parse("claude mein game banao aur jo poocha wo bata dena", "hinglish")!!
+        val clAct = claudeQ.getJSONArray("actions").getJSONObject(0)
+        assertEquals("ai_handoff", clAct.getString("type"))
+        assertEquals("Claude", clAct.getString("app"))
+        assertEquals("game banao", clAct.getString("prompt"))
+
+        // SelfConfig custom rule learning + safe chaining split
+        val learnCmd = "jab main gym kahun to volume 90 karo aur spotify par phonk play karo"
+        assertEquals(1, Workflows.splitChainedCommand(learnCmd).size)
+        val learn = Local.parse(learnCmd, "hinglish")!!
+        val lAct = learn.getJSONArray("actions").getJSONObject(0)
+        assertEquals("learn_rule", lAct.getString("type"))
+        assertEquals("gym", lAct.getString("trigger"))
+        assertTrue(lAct.getString("action").contains("volume 90"))
+        assertTrue(lAct.getString("action").contains("spotify"))
+        assertEquals(2, Workflows.splitChainedCommand(lAct.getString("action"), splitOnAur = true).size)
+
+        val rulesList = Local.parse("apne rules dikhao", "hinglish")!!
+        assertEquals("list_rules", rulesList.getJSONArray("actions").getJSONObject(0).getString("type"))
+
+        // Live self-setting updates
+        val langHi = Local.parse("ab se Hindi mein bolo", "hinglish")!!
+        val hiAct = langHi.getJSONArray("actions").getJSONObject(0)
+        assertEquals("self_setting", hiAct.getString("type"))
+        assertEquals("lang", hiAct.getString("key"))
+        assertEquals("hi", hiAct.getString("value"))
+
+        val nick = Local.parse("ab se mujhe boss kaho", "hinglish")!!
+        val nAct = nick.getJSONArray("actions").getJSONObject(0)
+        assertEquals("self_setting", nAct.getString("type"))
+        assertEquals("nickname", nAct.getString("key"))
+        assertEquals("boss", nAct.getString("value"))
+
+        val directSend = Local.parse("bina pooche message bhejo", "hinglish")!!
+        val dsAct = directSend.getJSONArray("actions").getJSONObject(0)
+        assertEquals("self_setting", dsAct.getString("type"))
+        assertEquals("direct_send", dsAct.getString("key"))
+        assertEquals("true", dsAct.getString("value"))
+    }
 }

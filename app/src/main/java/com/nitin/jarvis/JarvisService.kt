@@ -500,19 +500,59 @@ class JarvisService : Service(), TextToSpeech.OnInitListener {
         busy = true
         st(2)
         val lg = effLang()
+        val ruleAct = if (Pending.draft == null && Pending.action == null) SelfConfig.matchRule(this, q) else null
+        val steps = if (ruleAct != null) Workflows.splitChainedCommand(ruleAct, splitOnAur = true) else listOf(q)
         Thread {
+            if (ruleAct != null && steps.size > 1) {
+                val allResults = ArrayList<String>()
+                var selfChanged = false
+                for (stepQ in steps) {
+                    val parsed = Local.parse(stepQ, effLang(), MemoryStore.getUserName(this), defaultMsgChannel = prefs().getString("default_msg_channel", "whatsapp") ?: "whatsapp")
+                        ?: try { Brain.respond(this, hist, stepQ, effLang()) { toast(it) } } catch (_: Exception) { JSONObject().put("say", "Kuch gadbad ho gayi.") }
+                    val acts = parsed.optJSONArray("actions")
+                    if (acts != null && acts.length() > 0) {
+                        h.post { wakeScreen() }
+                        for (i in 0 until acts.length()) {
+                            val ao = acts.getJSONObject(i)
+                            if (ao.optString("type") == "self_setting") selfChanged = true
+                            val r = Actions.run(this, ao, effLang())
+                            allResults.add(r)
+                        }
+                    } else {
+                        parsed.optString("say").takeIf { it.isNotBlank() }?.let { allResults.add("=$it") }
+                    }
+                }
+                h.post {
+                    if (selfChanged) applyVoice(force = true)
+                    val okSay = if (effLang() == "hi") "रूल चला दिया" else "Rule chala diya"
+                    val (sayText, det) = Actions.sayAndDetail(allResults, okSay)
+                    if (det.isNotBlank()) note(det)
+                    busy = false
+                    note("Sarvesh: $sayText")
+                    say(Brain.spoken(sayText))
+                }
+                return@Thread
+            }
+
+            val effQ = steps.firstOrNull() ?: q
             val out = try {
-                Brain.respond(this, hist, q, lg) { toast(it) }
+                Brain.respond(this, hist, effQ, lg) { toast(it) }
             } catch (e: Exception) {
                 toast("Error: ${e.message}")
                 JSONObject().put("say", "Kuch gadbad ho gayi.")
             }
             h.post {
                 val results = ArrayList<String>()
+                var selfChanged = false
                 val acts = out.optJSONArray("actions")
                 if (acts != null && acts.length() > 0) wakeScreen()
-                if (acts != null) for (i in 0 until acts.length()) results.add(Actions.run(this, acts.getJSONObject(i), lg))
-                val okSay = if (lg == "hi") "ठीक है" else "Ho gaya"
+                if (acts != null) for (i in 0 until acts.length()) {
+                    val ao = acts.getJSONObject(i)
+                    if (ao.optString("type") == "self_setting") selfChanged = true
+                    results.add(Actions.run(this, ao, effLang()))
+                }
+                if (selfChanged) applyVoice(force = true)
+                val okSay = if (effLang() == "hi") "ठीक है" else "Ho gaya"
                 val (sayText, det) = Actions.sayAndDetail(results, out.optString("say", okSay), out.optString("detail"))
                 if (det.isNotBlank()) note(det)
                 if (!out.optBoolean("local")) {

@@ -150,8 +150,10 @@ class FileDeskActivity : Activity() {
             isAppearanceLightStatusBars = true
             isAppearanceLightNavigationBars = true
         }
-        @Suppress("DEPRECATION") window.statusBarColor = UiTheme.BG
-        @Suppress("DEPRECATION") window.navigationBarColor = UiTheme.BG
+        @Suppress("DEPRECATION")
+        window.statusBarColor = UiTheme.BG
+        @Suppress("DEPRECATION")
+        window.navigationBarColor = UiTheme.BG
 
         ensureStarterFiles()
 
