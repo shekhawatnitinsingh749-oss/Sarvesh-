@@ -24,6 +24,16 @@ class JarvisAccessibility : AccessibilityService() {
         )
         private val SEND_LABELS = setOf("send", "send message", "भेजें", "सेंड", "submit", "send prompt")
 
+        fun isBlockedSensitiveClick(label: String): Boolean {
+            val l = label.lowercase(java.util.Locale.ROOT).trim()
+            val blocked = listOf(
+                "pay now", "pay ", "make payment", "send money", "upi", "transfer", "place order",
+                "buy now", "purchase", "confirm payment", "checkout", "delete account", "remove account",
+                "factory reset", "erase all", "format", "uninstall", "wipe data", "भुगतान", "पैसे भेजें", "खाता हटा"
+            )
+            return blocked.any { l.contains(it) } || l == "pay" || l == "buy"
+        }
+
         fun isEnabledInSettings(c: Context): Boolean {
             return try {
                 val enabled = Settings.Secure.getString(
@@ -160,12 +170,42 @@ class JarvisAccessibility : AccessibilityService() {
         return ForegroundSnapshot(pkg, sb.toString())
     }
 
-    fun clickText(t: String): Boolean {
-        val r = rootInActiveWindow ?: return false
+    fun clickTextSafe(t: String): String {
+        if (isBlockedSensitiveClick(t)) return "blocked"
+        val r = rootInActiveWindow ?: return "not_found"
         for (n0 in r.findAccessibilityNodeInfosByText(t)) {
-            if (clickSelfOrParent(n0)) return true
+            val label = ((n0.text?.toString() ?: "") + " " + (n0.contentDescription?.toString() ?: "")).trim()
+            if (isBlockedSensitiveClick(label)) return "blocked"
+            if (clickSelfOrParent(n0)) return "ok"
         }
-        return false
+        return "not_found"
+    }
+
+    fun clickText(t: String): Boolean = clickTextSafe(t) == "ok"
+
+    fun screenSummary(): String {
+        val root = rootInActiveWindow ?: return ""
+        val pkg = root.packageName?.toString() ?: ""
+        val lines = LinkedHashSet<String>()
+        val buttons = LinkedHashSet<String>()
+        fun walk(n: AccessibilityNodeInfo?) {
+            if (n == null || (lines.size > 14 && buttons.size > 10)) return
+            val txt = n.text?.toString()?.trim().orEmpty()
+            val cd = n.contentDescription?.toString()?.trim().orEmpty()
+            if (n.isClickable && (txt.isNotBlank() || cd.isNotBlank()) && buttons.size < 10) {
+                val b = (if (txt.isNotBlank()) txt else cd).take(32)
+                if (b.length >= 2) buttons.add(b)
+            } else if (txt.length >= 3 && lines.size < 14) {
+                lines.add(txt.take(90))
+            }
+            for (i in 0 until n.childCount) walk(n.getChild(i))
+        }
+        walk(root)
+        val sb = StringBuilder()
+        if (pkg.isNotBlank()) sb.append("App: ").append(pkg.substringAfterLast('.')).append("\n")
+        if (lines.isNotEmpty()) sb.append("Visible text:\n• ").append(lines.take(8).joinToString("\n• ")).append("\n")
+        if (buttons.isNotEmpty()) sb.append("\nButtons you can tap:\n").append(buttons.joinToString(", "))
+        return sb.toString().trim()
     }
 
     fun scroll(down: Boolean): Boolean {

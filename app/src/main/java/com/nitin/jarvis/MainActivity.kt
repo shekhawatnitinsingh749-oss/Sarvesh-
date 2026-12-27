@@ -38,6 +38,8 @@ class MainActivity : Activity() {
     companion object {
         private const val REQ_VOICE = 77
         private const val REQ_IMPORT_GGUF = 88
+        private const val REQ_PICK_IMAGE = 89
+        private const val REQ_PICK_FILE = 90
     }
 
     private var tts: TextToSpeech? = null
@@ -45,6 +47,7 @@ class MainActivity : Activity() {
     private var inlineSr: SpeechRecognizer? = null
     private var inlineListening = false
     private var lastPartialText = ""
+    private var pendingAttachment: AttachedItem? = null
 
     private val hist = JSONArray()
     private val uiHandler = Handler(Looper.getMainLooper())
@@ -58,6 +61,10 @@ class MainActivity : Activity() {
     private lateinit var settingsHeader: LinearLayout
     private lateinit var chipScroll: HorizontalScrollView
     private lateinit var composerWrap: LinearLayout
+    private lateinit var attachBar: LinearLayout
+    private lateinit var attachThumb: ImageView
+    private lateinit var attachNameTv: TextView
+    private lateinit var customRoutineBox: LinearLayout
     private lateinit var recBar: LinearLayout
     private lateinit var waveform: WaveformView
     private lateinit var recStatusTv: TextView
@@ -638,15 +645,126 @@ class MainActivity : Activity() {
             }.setNegativeButton("Cancel", null).show()
     }
 
+    private fun showAttachMenu() {
+        val options = arrayOf(
+            "Photo / Image attach karo",
+            "File attach karo (code / txt / pdf)",
+            "Image create karo (Offline Studio)",
+            "File / HTML create karo (File Desk)"
+        )
+        AlertDialog.Builder(this)
+            .setTitle("Add ya Create karo")
+            .setItems(options) { _, which ->
+                when (which) {
+                    0 -> try {
+                        startActivityForResult(Intent(Intent.ACTION_OPEN_DOCUMENT).apply {
+                            addCategory(Intent.CATEGORY_OPENABLE); type = "image/*"
+                        }, REQ_PICK_IMAGE)
+                    } catch (_: Exception) { log("Gallery picker nahi khula") }
+                    1 -> try {
+                        startActivityForResult(Intent(Intent.ACTION_OPEN_DOCUMENT).apply {
+                            addCategory(Intent.CATEGORY_OPENABLE); type = "*/*"
+                        }, REQ_PICK_FILE)
+                    } catch (_: Exception) { log("File picker nahi khula") }
+                    2 -> startActivity(Intent(this, ImageStudioActivity::class.java))
+                    3 -> startActivity(Intent(this, FileDeskActivity::class.java))
+                }
+            }.setNegativeButton("Cancel", null).show()
+    }
+
+    private fun clearAttachment() {
+        pendingAttachment = null
+        if (::attachBar.isInitialized) attachBar.visibility = View.GONE
+    }
+
+    private fun renderAttachmentChip(item: AttachedItem) {
+        pendingAttachment = item
+        attachBar.visibility = View.VISIBLE
+        val kb = (item.sizeBytes / 1024L).coerceAtLeast(1L)
+        attachNameTv.text = if (item.isImage) "${item.name} (${item.width}x${item.height} • ${kb}KB)"
+        else "${item.name} (${kb}KB)"
+        if (item.isImage && item.localFilePath.isNotBlank()) {
+            try {
+                attachThumb.setImageBitmap(android.graphics.BitmapFactory.decodeFile(item.localFilePath))
+                attachThumb.visibility = View.VISIBLE
+            } catch (_: Exception) {
+                attachThumb.visibility = View.GONE
+            }
+        } else {
+            attachThumb.setImageResource(R.drawable.ic_note)
+            attachThumb.setColorFilter(UiTheme.RED)
+            attachThumb.visibility = View.VISIBLE
+        }
+    }
+
+    private fun imageBubble(role: String, path: String, caption: String, badge: String = "") {
+        val card = LinearLayout(this).apply {
+            orientation = LinearLayout.VERTICAL
+            background = if (role == "u") UiTheme.gradientRound(this@MainActivity, UiTheme.RED_LIGHT, UiTheme.RED, 18)
+            else UiTheme.round(this@MainActivity, UiTheme.CARD, 18, UiTheme.BORDER, 1)
+            setPadding(dp(8), dp(8), dp(8), dp(10))
+        }
+        val iv = ImageView(this).apply {
+            scaleType = ImageView.ScaleType.CENTER_CROP
+            try { setImageBitmap(android.graphics.BitmapFactory.decodeFile(path)) } catch (_: Exception) {}
+            setOnClickListener {
+                startActivity(Intent(this@MainActivity, ImageStudioActivity::class.java).putExtra("prompt", caption))
+            }
+        }
+        card.addView(iv, LinearLayout.LayoutParams(dp(220), dp(190)))
+        if (caption.isNotBlank()) {
+            TextView(this).apply {
+                text = (if (badge.isNotBlank() && role != "u") "[$badge] " else "") + caption
+                textSize = 13f
+                setTextColor(if (role == "u") UiTheme.WHITE else UiTheme.INK)
+                setPadding(dp(4), dp(6), dp(4), 0)
+                card.addView(this, LinearLayout.LayoutParams(dp(220), -2))
+            }
+        }
+        val lp = LinearLayout.LayoutParams(-2, -2).apply {
+            setMargins(dp(12), dp(5), dp(12), dp(5))
+            gravity = if (role == "u") Gravity.END else Gravity.START
+        }
+        msgBox.addView(card, lp)
+        scrollDown()
+    }
+
     private fun process(q: String) {
         if (::key.isInitialized) save()
-        bubble("u", q, persist = true)
+        val attach = pendingAttachment
+        clearAttachment()
+
+        // Multi-command chain support ("torch on karo aur phir battery batao")
+        if (attach == null && Pending.draft == null && Pending.action == null) {
+            val parts = Workflows.splitChainedCommand(q)
+            if (parts.size > 1) {
+                bubble("u", q, persist = true)
+                for (part in parts) processSingle(part, null, showUserBubble = false)
+                return
+            }
+        }
+        processSingle(q, attach, showUserBubble = true)
+    }
+
+    private fun processSingle(qRaw: String, attach: AttachedItem?, showUserBubble: Boolean) {
+        val q = qRaw.trim().ifBlank { if (attach != null) "Is attachment ko dekho aur samjhao." else "" }
+        if (q.isEmpty()) return
+
+        if (showUserBubble) {
+            if (attach != null && attach.isImage && attach.localFilePath.isNotBlank()) {
+                imageBubble("u", attach.localFilePath, q)
+            } else if (attach != null) {
+                bubble("u", "[File: ${attach.name}]\n$q", persist = true)
+            } else {
+                bubble("u", q, persist = true)
+            }
+        }
         val lg = effLang()
         val defChannel = p.getString("default_msg_channel", "whatsapp") ?: "whatsapp"
 
         // Instant yes/no handling for active Pending confirmation
         val pend = Pending.action
-        if (pend != null && System.currentTimeMillis() - Pending.at < 90_000L && Pending.draft == null) {
+        if (attach == null && pend != null && System.currentTimeMillis() - Pending.at < 90_000L && Pending.draft == null) {
             if (Local.isNo(q)) {
                 Pending.action = null
                 val t = if (lg == "hi") "ठीक है, रद्द कर दिया।" else "Theek hai, radd kar diya."
@@ -671,12 +789,27 @@ class MainActivity : Activity() {
         }
 
         // Fast local path (0ms — no spinner blink for drafts/instant replies!)
-        val instantLocal = Local.parse(q, lg, MemoryStore.getUserName(this), defaultMsgChannel = defChannel)
+        val instantLocal = if (attach == null) {
+            Local.parse(q, lg, MemoryStore.getUserName(this), defaultMsgChannel = defChannel)
+        } else null
         val th = if (instantLocal == null) bubble("a", "Soch raha hoon…") else null
 
         Thread {
             val out = instantLocal ?: try {
-                Brain.respond(this, hist, q, lg) { e -> runOnUiThread { log(e) } }
+                val res = Brain.respond(
+                    this, hist, q, lg,
+                    imageB64 = attach?.imageB64.orEmpty(),
+                    attachedFileText = attach?.textSnippet.orEmpty()
+                ) { e -> runOnUiThread { log(e) } }
+                if (attach != null && res.optString("source") == "offline_fallback") {
+                    if (attach.isImage && attach.localFilePath.isNotBlank()) {
+                        val hex = MediaStudio.dominantColorHex(attach.localFilePath)
+                        res.put("detail", "Offline Image Info:\n• File: ${attach.name}\n• Size: ${attach.width}×${attach.height} px (${(attach.sizeBytes / 1024L).coerceAtLeast(1)} KB)\n• Avg Color: $hex")
+                    } else if (attach.textSnippet.isNotBlank()) {
+                        res.put("detail", "File preview (${attach.name}):\n${attach.textSnippet.take(1200)}")
+                    }
+                }
+                res
             } catch (e: Exception) {
                 runOnUiThread { log(e.message ?: "Error") }
                 JSONObject().put("say", "Kuch gadbad ho gayi.")
@@ -695,10 +828,18 @@ class MainActivity : Activity() {
                     val acts = out.optJSONArray("actions")
                     val results = ArrayList<String>()
                     if (acts != null) for (i in 0 until acts.length()) results.add(Actions.run(this, acts.getJSONObject(i), lg))
-                    val okSay = if (lg == "hi") "ठीक है" else "Ho gaya"
+                    val okSay = ContextTracker.humanAck(lg, MemoryStore.getUserName(this), "done")
                     val (say, det) = Actions.sayAndDetail(results, out.optString("say", okSay), out.optString("detail"))
-                    if (say.isNotBlank()) bubble("a", say, persist = true, badge = badge)
-                    if (det.isNotBlank()) bubble("a", det, selectable = true, persist = true, badge = "DETAILS")
+
+                    if (say.startsWith("IMG:")) {
+                        val imgPath = say.removePrefix("IMG:")
+                        imageBubble("a", imgPath, det.ifBlank { "Image ready!" }, "STUDIO")
+                        speak("Image ban kar save ho gayi!")
+                    } else {
+                        if (say.isNotBlank()) bubble("a", say, persist = true, badge = badge)
+                        if (det.isNotBlank()) bubble("a", det, selectable = true, persist = true, badge = "DETAILS")
+                        speak(Brain.spoken(say))
+                    }
                     if (out.optBoolean("draft_prompt")) {
                         addDraftButtons(out.optString("draft_channel", defChannel))
                     } else if (results.any { it.startsWith("?") }) {
@@ -709,7 +850,6 @@ class MainActivity : Activity() {
                         hist.put(JSONObject().put("role", "user").put("content", q))
                         hist.put(JSONObject().put("role", "assistant").put("content", keep.toString()))
                     }
-                    speak(Brain.spoken(say))
                     refreshStatusPill()
                 } catch (e: Exception) {
                     log(e.message ?: "Error")
@@ -848,6 +988,12 @@ class MainActivity : Activity() {
                 val t = data?.getStringArrayListExtra(RecognizerIntent.EXTRA_RESULTS)?.firstOrNull()
                 if (!t.isNullOrBlank()) process(t)
             }
+        } else if ((requestCode == REQ_PICK_IMAGE || requestCode == REQ_PICK_FILE) && resultCode == RESULT_OK) {
+            val uri = data?.data ?: return
+            Thread {
+                val item = MediaStudio.inspectUri(this, uri)
+                runOnUiThread { renderAttachmentChip(item) }
+            }.start()
         } else if (requestCode == REQ_IMPORT_GGUF && resultCode == RESULT_OK) {
             val uri = data?.data ?: return
             modelBusy = true
@@ -1371,6 +1517,55 @@ class MainActivity : Activity() {
         )
         cVoice.addView(actionBtn("Awaaz Test") { showChat(); speak(sample()) }, LinearLayout.LayoutParams(-1, dp(40)).apply { topMargin = dp(8) })
 
+        // === 8b. PC ROUTINES & WORKSPACE STUDIO ===
+        val cStudio = studioCard(sp, R.drawable.ic_image, "Studio Tools & PC Routines", "File Desk, HTML Sandbox, Image Creator & Macros")
+        twoCol(cStudio,
+            actionBtn("File Desk / Code", UiTheme.RED, UiTheme.WHITE) { startActivity(Intent(this, FileDeskActivity::class.java)) },
+            actionBtn("Image Studio", UiTheme.EMERALD, UiTheme.WHITE) { startActivity(Intent(this, ImageStudioActivity::class.java)) }
+        )
+        twoCol(cStudio,
+            actionBtn("Morning Routine") { showChat(); process("morning routine") },
+            actionBtn("Study Mode") { showChat(); process("study mode") }
+        )
+        twoCol(cStudio,
+            actionBtn("Night Mode") { showChat(); process("night mode") },
+            actionBtn("Coding Mode") { showChat(); process("coding mode") }
+        )
+        val rNameEt = EditText(this).apply {
+            hint = "Custom routine naam (e.g. gym)"; setTextColor(UiTheme.INK); setHintTextColor(UiTheme.MUTED); textSize = 12.5f
+            background = UiTheme.round(this@MainActivity, UiTheme.BG, 10, UiTheme.BORDER, 1)
+            setPadding(dp(10), dp(7), dp(10), dp(7))
+            cStudio.addView(this, LinearLayout.LayoutParams(-1, -2).apply { topMargin = dp(8) })
+        }
+        val rStepsEt = EditText(this).apply {
+            hint = "Steps ';' se alag (e.g. volume 90; 45 min timer)"; setTextColor(UiTheme.INK); setHintTextColor(UiTheme.MUTED); textSize = 12.5f
+            background = UiTheme.round(this@MainActivity, UiTheme.BG, 10, UiTheme.BORDER, 1)
+            setPadding(dp(10), dp(7), dp(10), dp(7))
+            cStudio.addView(this, LinearLayout.LayoutParams(-1, -2).apply { topMargin = dp(5) })
+        }
+        customRoutineBox = LinearLayout(this).apply { orientation = LinearLayout.VERTICAL }
+        fun refreshRoutineList() {
+            customRoutineBox.removeAllViews()
+            for ((nm, st) in Workflows.listCustom(this)) {
+                val r = LinearLayout(this).apply { orientation = LinearLayout.HORIZONTAL; gravity = Gravity.CENTER_VERTICAL; setPadding(0, dp(4), 0, dp(2)) }
+                TextView(this).apply {
+                    text = "$nm → ${st.take(32)}"; textSize = 11.5f; setTextColor(UiTheme.INK)
+                    r.addView(this, LinearLayout.LayoutParams(0, -2, 1f))
+                }
+                r.addView(actionBtn("Run", UiTheme.SOFT_RED, UiTheme.RED) { showChat(); process("routine $nm") }, LinearLayout.LayoutParams(-2, dp(30)))
+                r.addView(actionBtn("X", UiTheme.BG, UiTheme.MUTED) { Workflows.deleteCustom(this, nm); refreshRoutineList() }, LinearLayout.LayoutParams(dp(34), dp(30)).apply { leftMargin = dp(4) })
+                customRoutineBox.addView(r)
+            }
+        }
+        cStudio.addView(actionBtn("Save Custom Routine", UiTheme.SOFT_RED, UiTheme.RED) {
+            if (Workflows.saveCustom(this, rNameEt.text.toString(), rStepsEt.text.toString())) {
+                rNameEt.setText(""); rStepsEt.setText(""); refreshRoutineList()
+                Toast.makeText(this, "Routine saved!", Toast.LENGTH_SHORT).show()
+            }
+        }, LinearLayout.LayoutParams(-1, dp(38)).apply { topMargin = dp(6) })
+        cStudio.addView(customRoutineBox)
+        refreshRoutineList()
+
         // === 9. NOTES, MEMORY & TASKS ===
         val cMem = studioCard(sp, R.drawable.ic_note, "Notes, Tasks & Auto-DM Log")
         memCountTv = TextView(this).apply { textSize = 12f; setTextColor(UiTheme.MUTED); cMem.addView(this) }
@@ -1445,13 +1640,17 @@ class MainActivity : Activity() {
         }
         val chipRow = LinearLayout(this).apply { orientation = LinearLayout.HORIZONTAL }
         val chips = listOf(
-            "Torch ON" to "torch on",
-            "Torch OFF" to "torch off",
+            "Image" to "image studio",
+            "File Desk" to "file desk kholo",
+            "Morning" to "morning routine",
+            "Night" to "night mode",
             "Message" to "bhai Ravi ko message karo",
             "Away Mode" to "away mode on",
             "80% Alert" to "80% charge ho jaye to batana",
             "Claude" to "claude se calculator app banana hai",
             "Resume" to "resume banao",
+            "Torch ON" to "torch on",
+            "Torch OFF" to "torch off",
             "Tasks" to "mere tasks dikhao",
             "Notes" to "mere notes dikhao",
             "Battery" to "battery",
@@ -1468,6 +1667,23 @@ class MainActivity : Activity() {
         }
         chipScroll.addView(chipRow)
         root.addView(chipScroll, LinearLayout.LayoutParams(-1, -2))
+
+        // Attachment Preview Chip Strip
+        attachBar = LinearLayout(this).apply {
+            orientation = LinearLayout.HORIZONTAL
+            gravity = Gravity.CENTER_VERTICAL
+            background = UiTheme.round(this@MainActivity, UiTheme.CARD, 14, UiTheme.RED, 1)
+            setPadding(dp(8), dp(6), dp(8), dp(6))
+            visibility = View.GONE
+        }
+        attachThumb = ImageView(this).apply { scaleType = ImageView.ScaleType.CENTER_CROP }
+        attachBar.addView(attachThumb, LinearLayout.LayoutParams(dp(34), dp(34)))
+        attachNameTv = TextView(this).apply {
+            textSize = 12f; setTextColor(UiTheme.INK); typeface = Typeface.DEFAULT_BOLD
+            attachBar.addView(this, LinearLayout.LayoutParams(0, -2, 1f).apply { leftMargin = dp(8) })
+        }
+        attachBar.addView(iconCircleBtn(R.drawable.ic_close, UiTheme.SOFT_RED, UiTheme.RED, 28) { clearAttachment() })
+        root.addView(attachBar, LinearLayout.LayoutParams(-1, -2).apply { setMargins(dp(10), dp(2), dp(10), dp(2)) })
 
         // Live Inline Recording Equalizer Strip
         recBar = LinearLayout(this).apply {
@@ -1486,27 +1702,31 @@ class MainActivity : Activity() {
         recBar.addView(iconCircleBtn(R.drawable.ic_close, UiTheme.CARD, UiTheme.RED, 28) { stopInlineMic(submit = false) })
         root.addView(recBar, LinearLayout.LayoutParams(-1, -2).apply { setMargins(dp(10), dp(2), dp(10), dp(2)) })
 
-        // Floating Pill Composer Bar with vector icons
+        // Floating Pill Composer Bar with + Attach and vector icons
         composerWrap = LinearLayout(this).apply {
             orientation = LinearLayout.HORIZONTAL
             gravity = Gravity.CENTER_VERTICAL
             background = UiTheme.round(this@MainActivity, UiTheme.CARD, 26, UiTheme.BORDER, 1)
-            setPadding(dp(12), dp(6), dp(6), dp(6))
+            setPadding(dp(6), dp(6), dp(6), dp(6))
         }
+        composerWrap.addView(
+            iconCircleBtn(R.drawable.ic_plus, UiTheme.SOFT_RED, UiTheme.RED, 38) { showAttachMenu() },
+            LinearLayout.LayoutParams(dp(38), dp(38)).apply { rightMargin = dp(4) }
+        )
         input = EditText(this).apply {
-            hint = "Boliye ya likhiye…"
+            hint = "Boliye, likhiye ya + se attach karein…"
             setHintTextColor(UiTheme.MUTED)
             setTextColor(UiTheme.INK)
             background = null
-            textSize = 15f
-            setPadding(dp(6), dp(8), dp(8), dp(8))
+            textSize = 14.5f
+            setPadding(dp(6), dp(8), dp(6), dp(8))
             setSingleLine(true)
             imeOptions = EditorInfo.IME_ACTION_SEND
         }
         composerWrap.addView(input, LinearLayout.LayoutParams(0, -2, 1f))
         fun sendTyped() {
             val q = input.text.toString().trim()
-            if (q.isNotEmpty()) { process(q); input.setText("") }
+            if (q.isNotEmpty() || pendingAttachment != null) { process(q); input.setText("") }
         }
         input.setOnEditorActionListener { _, _, _ -> sendTyped(); true }
 

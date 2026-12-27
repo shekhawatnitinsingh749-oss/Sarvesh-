@@ -180,7 +180,7 @@ object Local {
         // 6. Fast SMART Messaging parser (handles with body AND without body like "bhai Ravi ko message karo"!)
         val hasTimeHint = hasWord("kal", "कल", "parso", "परसों", "baad", "बाद", "baje", "बजे", "roz", "रोज", "daily")
         if (!hasTimeHint) {
-            parseImmediateMessage(t, raw, ws, hasWord("sms", "एसएमएस"), hasSub("whatsapp", "whatsup", "watsapp", "व्हाट्सएप", "व्हाट्सऐप", "वॉट्सऐप", "व्हाट्सअप"), defaultMsgChannel, hi, nowMs)?.let { return it }
+            parseImmediateMessage(raw, ws, hasWord("sms", "एसएमएस"), hasSub("whatsapp", "whatsup", "watsapp", "व्हाट्सएप", "व्हाट्सऐप", "वॉट्सऐप", "व्हाट्सअप"), defaultMsgChannel, hi, nowMs)?.let { return it }
         }
 
         // 6b. Battery charge alert ("80 percent charge ho jaye to batana", "charge alert 85", "charge alert band karo")
@@ -244,6 +244,91 @@ object Local {
         // 6f. AI app handoff ("claude se app banana hai", "claude mein likho ...", "chatgpt se pucho ...")
         parseAiHandoff(t, raw, ws)?.let { return res(it, say = "") }
 
+        // 6g. PC-style Offline File Desk & HTML/JS Sandbox
+        if (hasSub("file desk", "code editor", "scratchpad", "html preview", "code sandbox", "file manager", "कोड एडिटर", "फाइल डेस्क")) {
+            return res(act("file_desk"), say = "")
+        }
+
+        // 6g2. Offline Image Studio & graphic creator ("image banao", "poster banao ...", "logo banao ...", "wallpaper banao")
+        if ((hasWord("image", "photo", "poster", "logo", "wallpaper", "banner", "card", "इमेज", "फोटो", "पोस्टर", "लोगो", "वॉलपेपर") &&
+                hasWord("banao", "bana", "create", "generate", "design", "draw", "studio", "बनाओ", "बना", "क्रिएट", "डिज़ाइन")) ||
+            hasSub("image studio", "photo studio")) {
+            val title = raw.trim().replace(
+                Regex("(?:image|photo|poster|logo|wallpaper|banner|card|studio|banao|bana|create|generate|design|draw|ek|meri|mere|mera|ka|ki|ke|for|of|with|please|इमेज|फोटो|पोस्टर|लोगो|वॉलपेपर|बनाओ|बना)", RegexOption.IGNORE_CASE),
+                " "
+            ).replace(Regex("\\s+"), " ").trim()
+            return if (title.length >= 2 && !hasSub("image studio", "photo studio")) {
+                res(act("generate_image").put("prompt", title).put("kind", when {
+                    hasWord("wallpaper", "वॉलपेपर") -> "wallpaper"
+                    hasWord("banner") -> "banner"
+                    hasWord("logo", "लोगो") -> "logo"
+                    else -> "poster"
+                }), say = "")
+            } else {
+                res(act("image_studio").put("prompt", title), say = "")
+            }
+        }
+
+        // 6h. PC-style Multi-Step Routines ("morning routine", "study mode", "night mode", "routine gym", "routines dikhao")
+        if ((hasWord("routine", "routines", "workflow", "macro", "रूटीन") && hasWord("list", "dikhao", "show", "batao", "दिखाओ", "बताओ"))) {
+            return res(act("list_routines"), say = "")
+        }
+        when {
+            hasSub("morning routine", "subah ka routine", "morning brief", "good morning routine") ->
+                return res(act("run_routine").put("name", "morning"), say = "")
+            hasSub("study mode", "work mode", "focus mode", "padhai mode", "पढ़ाई मोड", "फोकस मोड") ->
+                return res(act("run_routine").put("name", "study"), say = "")
+            hasSub("night mode", "sleep mode", "sone ja raha", "सोने जा रहा") ->
+                return res(act("run_routine").put("name", "night"), say = "")
+            hasSub("coding mode", "dev mode", "code mode") ->
+                return res(act("run_routine").put("name", "coding"), say = "")
+            hasWord("routine", "workflow", "macro", "रूटीन") -> {
+                val nm = rest(t, setOf("routine", "workflow", "macro", "रूटीन", "chalao", "run", "start"))
+                if (nm.isNotBlank()) return res(act("run_routine").put("name", nm), say = "")
+            }
+        }
+
+        // 6i. Human pronoun follow-ups ("usko call karo", "wahi message sms par bhejo", "thoda aur badhao", "wahi app kholo")
+        if (hasWord("usko", "use", "unhe", "unhen", "him", "her", "उसको", "उसे") && ContextTracker.lastContact.isNotBlank()) {
+            val tgt = ContextTracker.lastContact
+            if (hasWord("call", "dial", "phone", "कॉल", "फोन")) {
+                return res(act("call").put("target", tgt).put("speaker", true))
+            }
+            if ((hasWord("wahi", "same", "dubara", "fir", "phir", "वही", "दोबारा") || hasSub("bhi bhejo")) && ContextTracker.lastMessageText.isNotBlank()) {
+                val ch = when {
+                    hasWord("sms", "एसएमएस") -> "sms"
+                    hasSub("whatsapp", "व्हाट्सएप", "व्हाट्सऐप") -> "whatsapp"
+                    else -> ContextTracker.lastMessageChannel
+                }
+                return res(act(ch).put("target", tgt).put("text", ContextTracker.lastMessageText), say = "")
+            }
+            if (hasWord("message", "msg", "whatsapp", "sms", "मैसेज", "व्हाट्सएप")) {
+                val ch = if (hasWord("sms", "एसएमएस")) "sms" else "whatsapp"
+                Pending.draft = MsgDraft(target = tgt, channel = ch, at = nowMs)
+                val chLabel = if (ch == "whatsapp") "WhatsApp" else "SMS"
+                val disp = tgt.replaceFirstChar { if (it.isLowerCase()) it.titlecase(Locale.ROOT) else it.toString() }
+                return JSONObject()
+                    .put("say", if (hi) "$disp को $chLabel पर क्या भेजूँ?" else "$disp ko $chLabel par kya bhejun?")
+                    .put("local", true).put("draft_prompt", true).put("draft_target", disp).put("draft_channel", ch)
+            }
+        }
+        if (hasSub("wahi message", "same message") && ContextTracker.lastContact.isNotBlank() && ContextTracker.lastMessageText.isNotBlank()) {
+            val ch = if (hasWord("sms", "एसएमएस")) "sms" else "whatsapp"
+            return res(act(ch).put("target", ContextTracker.lastContact).put("text", ContextTracker.lastMessageText), say = "")
+        }
+        if (hasWord("thoda", "aur", "थोड़ा", "और") && !hasWord("torch", "alarm", "timer", "note", "task")) {
+            val d = digits.find(t)?.value?.toIntOrNull()?.coerceIn(5, 50) ?: 15
+            if (hasWord("badhao", "badha", "zyada", "upar", "up", "louder", "बढ़ाओ", "बढ़ा", "ज्यादा")) {
+                return res(act("volume_delta").put("delta", d), say = "")
+            }
+            if (hasWord("kam", "ghatao", "ghata", "dheere", "neeche", "lower", "कम", "घटाओ", "घटा", "धीरे")) {
+                return res(act("volume_delta").put("delta", -d), say = "")
+            }
+        }
+        if ((hasSub("wahi app", "last app", "dubara kholo")) && ContextTracker.lastApp.isNotBlank()) {
+            return res(act("open_app").put("name", ContextTracker.lastApp))
+        }
+
         // 7. Torch / flashlight
         if (hasWord("torch", "flashlight", "flash", "tarch", "टॉर्च", "टार्च", "फ्लैश")) {
             val off = hasWord("off", "band", "बंद", "बन्द", "bujha", "बुझा")
@@ -293,13 +378,13 @@ object Local {
             return res(act("date"), say = "")
         }
 
-        // 13. Accessibility screen actions
+        // 13. Accessibility guided screen agent (with safety guard inside Actions/JarvisAccessibility)
         if (hasSub("screenshot", "स्क्रीनशॉट", "स्क्रीन शॉट")) return res(act("screenshot"))
         if (hasSub("lock kar", "लॉक कर", "screen lock", "स्क्रीन लॉक", "phone lock")) return res(act("lock"))
-        if (hasSub("screen padh", "read screen", "स्क्रीन पढ़", "स्क्रीन पढ")) return res(act("read_screen"), say = "")
+        if (hasSub("screen padh", "read screen", "screen par kya", "kya dikh raha", "स्क्रीन पढ़", "स्क्रीन पढ", "स्क्रीन पर क्या")) return res(act("read_screen"), say = "")
         if (hasWord("scroll", "स्क्रॉल")) return res(act("scroll").put("dir", if (hasWord("up", "upar", "ऊपर")) "up" else "down"))
-        if (hasWord("tap", "click", "क्लिक", "टैप")) {
-            val q = rest(t, setOf("tap", "click", "क्लिक", "टैप"))
+        if (hasWord("tap", "click", "dabao", "press", "क्लिक", "टैप", "दबाओ")) {
+            val q = rest(t, setOf("tap", "click", "dabao", "press", "button", "क्लिक", "टैप", "दबाओ", "बटन"))
             if (q.isNotBlank()) return res(act("click").put("text", q))
         }
         val typeM = Regex("^(?:type\\s+karo|type|yahan\\s+likho|likh\\s+do|likho|टाइप\\s+करो|टाइप|यहाँ\\s+लिखो|लिखो)\\s+(.+)", RegexOption.IGNORE_CASE).find(raw.trim())
@@ -436,7 +521,6 @@ object Local {
     }
 
     private fun parseImmediateMessage(
-        t: String,
         raw: String,
         ws: List<String>,
         isSmsExplicit: Boolean,

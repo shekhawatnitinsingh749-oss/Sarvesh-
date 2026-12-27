@@ -250,4 +250,66 @@ class OfflineEngineTest {
         assertEquals("type", tAct.getString("type"))
         assertEquals("hello world", tAct.getString("text"))
     }
+
+    @Test
+    fun humanFollowupsRoutinesChainingFileDeskAndImageStudioParse() {
+        ContextTracker.clear()
+        ContextTracker.recordMessage("Ravi", "main aa raha hoon", "whatsapp")
+        ContextTracker.recordApp("YouTube")
+        ContextTracker.recordVolume(50)
+
+        val callHim = Local.parse("usko call karo", "hinglish")!!
+        assertEquals("call", callHim.getJSONArray("actions").getJSONObject(0).getString("type"))
+        assertEquals("Ravi", callHim.getJSONArray("actions").getJSONObject(0).getString("target"))
+
+        val sameSms = Local.parse("wahi message sms par bhejo", "hinglish")!!
+        val smsAct = sameSms.getJSONArray("actions").getJSONObject(0)
+        assertEquals("sms", smsAct.getString("type"))
+        assertEquals("Ravi", smsAct.getString("target"))
+        assertEquals("main aa raha hoon", smsAct.getString("text"))
+
+        val louder = Local.parse("thoda aur badhao", "hinglish")!!
+        assertEquals("volume_delta", louder.getJSONArray("actions").getJSONObject(0).getString("type"))
+        assertTrue(louder.getJSONArray("actions").getJSONObject(0).getInt("delta") > 0)
+
+        val sameApp = Local.parse("wahi app dubara kholo", "hinglish")!!
+        assertEquals("YouTube", sameApp.getJSONArray("actions").getJSONObject(0).getString("name"))
+
+        // PC routines & chaining
+        val morning = Local.parse("morning routine", "en")!!
+        assertEquals("run_routine", morning.getJSONArray("actions").getJSONObject(0).getString("type"))
+        assertEquals("morning", morning.getJSONArray("actions").getJSONObject(0).getString("name"))
+
+        val night = Local.parse("night mode", "en")!!
+        assertEquals("night", night.getJSONArray("actions").getJSONObject(0).getString("name"))
+
+        val chained = Workflows.splitChainedCommand("torch on karo aur phir battery batao")
+        assertEquals(2, chained.size)
+        val unsplitMsg = Workflows.splitChainedCommand("Ravi ko whatsapp bhejo hello aur phir milenge")
+        assertEquals(1, unsplitMsg.size)
+
+        // File Desk & Image Studio
+        val fd = Local.parse("file desk kholo", "hinglish")!!
+        assertEquals("file_desk", fd.getJSONArray("actions").getJSONObject(0).getString("type"))
+
+        val img = Local.parse("poster banao Happy Birthday Ravi", "hinglish")!!
+        val imgAct = img.getJSONArray("actions").getJSONObject(0)
+        assertEquals("generate_image", imgAct.getString("type"))
+        assertEquals("poster", imgAct.getString("kind"))
+
+        val studio = Local.parse("image studio", "en")!!
+        assertEquals("image_studio", studio.getJSONArray("actions").getJSONObject(0).getString("type"))
+
+        // Guided screen agent + Safety Guard
+        val read = Local.parse("screen par kya hai", "hinglish")!!
+        assertEquals("read_screen", read.getJSONArray("actions").getJSONObject(0).getString("type"))
+
+        val tapNext = Local.parse("next dabao", "hinglish")!!
+        assertEquals("click", tapNext.getJSONArray("actions").getJSONObject(0).getString("type"))
+
+        assertTrue(JarvisAccessibility.isBlockedSensitiveClick("Pay Now ₹500"))
+        assertTrue(JarvisAccessibility.isBlockedSensitiveClick("Confirm UPI Transfer"))
+        assertTrue(JarvisAccessibility.isBlockedSensitiveClick("Delete Account"))
+        assertFalse(JarvisAccessibility.isBlockedSensitiveClick("Next"))
+    }
 }

@@ -242,7 +242,7 @@ object Actions {
                     val n = a.optString("name")
                     val r = Match.app(c, n)
                     val li = if (r == null) null else c.packageManager.getLaunchIntentForPackage(r.second)
-                    if (li == null) "!" + m("$n app nahi mila", "$n ऐप नहीं मिला") else { launch(c, li); "ok" }
+                    if (li == null) "!" + m("$n app nahi mila", "$n ऐप नहीं मिला") else { ContextTracker.recordApp(r!!.first); launch(c, li); "ok" }
                 }
                 "call" -> {
                     var num = a.optString("number")
@@ -251,6 +251,7 @@ object Actions {
                         val r = resolve(c, tgt)
                         if (r.num == null) return "!" + m("$tgt ka number nahi mila", "$tgt का नंबर नहीं मिला")
                         if (!r.sure && !sure) return ask(a, r.num, m("${r.label} ko call lagaun?", "${r.label} को कॉल लगाऊँ?"))
+                        ContextTracker.recordContact(r.label, r.num)
                         num = r.num
                     }
                     call(c, num, a.optBoolean("speaker", true), hi)
@@ -331,6 +332,7 @@ object Actions {
                     }
                     val sm = if (Build.VERSION.SDK_INT >= 31) c.getSystemService(SmsManager::class.java) else SmsManager.getDefault()
                     sm.sendMultipartTextMessage(num, null, sm.divideMessage(txt), null, null)
+                    ContextTracker.recordMessage(a.optString("target").ifBlank { label }, txt, "sms", num)
                     "=" + m("$label ko SMS bhej diya", "$label को SMS भेज दिया")
                 }
                 "whatsapp" -> {
@@ -352,6 +354,7 @@ object Actions {
 
                     var num = num0.filter { it.isDigit() }
                     if (num.length == 10) num = "91$num"
+                    ContextTracker.recordMessage(a.optString("target").ifBlank { label }, txt, "whatsapp", num0)
 
                     // Direct whatsapp:// deep link opens chat FAST (no slow wa.me web redirect!)
                     val deepUri = Uri.parse("whatsapp://send?phone=$num&text=" + Uri.encode(txt))
@@ -680,13 +683,81 @@ object Actions {
                         )
                     }
                 }
+                "file_desk" -> {
+                    launch(c, Intent(c, FileDeskActivity::class.java))
+                    "=" + m("Offline File Desk & HTML Sandbox khol diya!", "ऑफलाइन फाइल डेस्क और HTML सैंडबॉक्स खोल दिया!")
+                }
+                "image_studio" -> {
+                    launch(c, Intent(c, ImageStudioActivity::class.java).putExtra("prompt", a.optString("prompt")))
+                    "=" + m("Offline Image Studio khol diya!", "ऑफलाइन इमेज स्टूडियो खोल दिया!")
+                }
+                "generate_image" -> {
+                    val prompt = a.optString("prompt").ifBlank { "Sarvesh Studio" }
+                    val kind = a.optString("kind", "poster")
+                    val ratioIdx = when (kind) { "wallpaper" -> 1; "banner" -> 2; else -> 0 }
+                    val styleIdx = when (kind) { "logo" -> MediaStudio.STYLE_MINIMAL; "wallpaper" -> MediaStudio.STYLE_NEON; else -> MediaStudio.STYLE_CRIMSON }
+                    val bmp = MediaStudio.generateGraphic(prompt, "Created offline with Sarvesh V2.9", styleIdx, ratioIdx)
+                    val savedFile = MediaStudio.saveToAppFiles(c, bmp, kind)
+                    val galleryUri = MediaStudio.saveToGallery(c, bmp, prompt)
+                    bmp.recycle()
+                    val gNote = if (galleryUri != null) " (Gallery > Pictures/Sarvesh mein save!)" else ""
+                    "=IMG:${savedFile.absolutePath}$DETAIL_SEP${m("'$prompt' ka $kind ban gaya$gNote", "'$prompt' का $kind बन गया$gNote")}"
+                }
+                "volume_delta" -> {
+                    val delta = a.optInt("delta", 15)
+                    val am = c.getSystemService(Context.AUDIO_SERVICE) as AudioManager
+                    val mx = am.getStreamMaxVolume(AudioManager.STREAM_MUSIC).coerceAtLeast(1)
+                    val curPct = if (ContextTracker.lastVolume >= 0) ContextTracker.lastVolume
+                    else (am.getStreamVolume(AudioManager.STREAM_MUSIC) * 100) / mx
+                    val target = (curPct + delta).coerceIn(0, 100)
+                    volume(c, target)
+                    "=" + m("Volume $target percent kar diya.", "वॉल्यूम $target प्रतिशत कर दिया।")
+                }
+                "list_routines" -> {
+                    "=" + m("PC Routines list screen par hai!", "PC रूटीन लिस्ट स्क्रीन पर है!") + DETAIL_SEP + Workflows.formatCustomList(c)
+                }
+                "run_routine" -> {
+                    val name = a.optString("name", "morning")
+                    val steps = Workflows.findStepsForRoutine(c, name)
+                        ?: return "!" + m("'$name' routine nahi mila. 'routines dikhao' kaho ya Control Center mein add karo.", "'$name' रूटीन नहीं मिला।")
+                    val logs = ArrayList<String>()
+                    var firstSay = ""
+                    for (step in steps) {
+                        if (step == "__morning_brief") {
+                            val (s, d) = Workflows.morningBrief(c, lang)
+                            firstSay = s
+                            logs.add(d)
+                        } else {
+                            val sub = Local.parse(step, lang, MemoryStore.getUserName(c))
+                            val acts = sub?.optJSONArray("actions")
+                            if (acts != null && acts.length() > 0) {
+                                val r = run(c, acts.getJSONObject(0), lang)
+                                logs.add("• $step → ${sayFor(listOf(r), "done")}")
+                            } else if (sub != null) {
+                                logs.add("• $step → ${sub.optString("say", "ok")}")
+                            }
+                        }
+                    }
+                    val sayOut = firstSay.ifBlank { m("'$name' routine chal gaya (${steps.size} steps)!", "'$name' रूटीन चल गया (${steps.size} स्टेप्स)!") }
+                    "=" + sayOut + DETAIL_SEP + logs.joinToString("\n")
+                }
                 "back" -> if (acc?.back() == true) "ok" else off()
                 "home" -> if (acc?.home() == true) "ok" else off()
                 "recents" -> if (acc?.recents() == true) "ok" else off()
                 "notifications" -> if (acc?.notifications() == true) "ok" else off()
                 "screenshot" -> if (acc?.screenshot() == true) "ok" else off()
                 "lock" -> if (acc?.lock() == true) "ok" else off()
-                "click" -> if (acc == null) off() else if (acc.clickText(a.optString("text"))) "ok" else "!" + m("Screen par nahi mila", "स्क्रीन पर नहीं मिला")
+                "click" -> {
+                    if (acc == null) off()
+                    else when (acc.clickTextSafe(a.optString("text"))) {
+                        "ok" -> "ok"
+                        "blocked" -> "!" + m(
+                            "Suraksha ke liye payment, UPI, buy ya account-delete button main khud nahi dabaunga — kripya aap khud check karke dabayein.",
+                            "सुरक्षा के लिए पेमेंट, UPI या डिलीट जैसे बटन मैं खुद नहीं दबाऊँगा — कृपया आप खुद दबाएँ।"
+                        )
+                        else -> "!" + m("Screen par nahi mila", "स्क्रीन पर नहीं मिला")
+                    }
+                }
                 "scroll" -> if (acc == null) off() else if (acc.scroll(a.optString("dir") != "up")) "ok" else "!" + m("Scroll nahi ho paya", "स्क्रॉल नहीं हो पाया")
                 "type" -> {
                     val txt = a.optString("text")
@@ -698,7 +769,14 @@ object Actions {
                     else if (acc.typeText(txt)) "=" + m("Type kar diya!", "टाइप कर दिया!")
                     else "=" + m("Input box nahi mila — text clipboard par copy hai, paste kar do.", "इनपुट बॉक्स नहीं मिला — टेक्स्ट क्लिपबोर्ड पर कॉपी है, पेस्ट कर दीजिए।")
                 }
-                "read_screen" -> if (acc == null) off() else "=" + acc.screenText().take(400).ifBlank { m("Screen par kuch nahi dikha", "स्क्रीन पर कुछ नहीं दिखा") }
+                "read_screen" -> {
+                    if (acc == null) off()
+                    else {
+                        val sum = acc.screenSummary().ifBlank { acc.screenText().take(400) }
+                        if (sum.isBlank()) "=" + m("Screen par kuch nahi dikha", "स्क्रीन पर कुछ नहीं दिखा")
+                        else "=" + m("Screen summary screen par hai!", "स्क्रीन समरी स्क्रीन पर है!") + DETAIL_SEP + sum
+                    }
+                }
                 else -> "!" + m("Ye kaam mujhe nahi aata", "यह काम मुझे नहीं आता")
             }
         } catch (_: SecurityException) {
@@ -732,9 +810,11 @@ object Actions {
     }
 
     private fun volume(c: Context, lvl: Int): String {
+        val clamped = lvl.coerceIn(0, 100)
+        ContextTracker.recordVolume(clamped)
         val am = c.getSystemService(Context.AUDIO_SERVICE) as AudioManager
         val mx = am.getStreamMaxVolume(AudioManager.STREAM_MUSIC)
-        am.setStreamVolume(AudioManager.STREAM_MUSIC, (lvl.coerceIn(0, 100) * mx / 100), AudioManager.FLAG_SHOW_UI)
+        am.setStreamVolume(AudioManager.STREAM_MUSIC, (clamped * mx / 100), AudioManager.FLAG_SHOW_UI)
         return "ok"
     }
 }

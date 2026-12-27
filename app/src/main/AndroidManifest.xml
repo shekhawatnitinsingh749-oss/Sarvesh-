@@ -43,6 +43,16 @@
             </intent-filter>
         </activity>
 
+        <activity
+            android:name=".FileDeskActivity"
+            android:exported="false"
+            android:windowSoftInputMode="adjustResize" />
+
+        <activity
+            android:name=".ImageStudioActivity"
+            android:exported="false"
+            android:windowSoftInputMode="adjustResize" />
+
         <service
             android:name=".JarvisService"
             android:exported="false"

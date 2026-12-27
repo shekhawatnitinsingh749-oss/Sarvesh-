@@ -1,8 +1,28 @@
-# Sarvesh v2.9.1 — Studio Offline-First Android Assistant
+# Sarvesh v2.9.2 — Studio Offline-First Android Assistant
 
-Sarvesh v2.9.1 ek **offline-first personal Android assistant** hai jo bina API key ke fast commands, smart messaging, live microphone waveform, custom crimson S-core icon, Away Mode Auto-DM, battery charge alerts, Claude/AI app watchdog, Job Helper, aur optional on-device `llama.cpp` (Qwen2.5 1.5B GGUF) ko ek unique **Red & Light Studio UI** mein jodta hai.
+Sarvesh v2.9.2 ek **offline-first personal Android assistant** hai jo bina API key ke fast commands, smart messaging, live microphone waveform, custom crimson S-core icon, Away Mode Auto-DM, battery charge alerts, Claude/AI app watchdog, Job Helper, PC routines, File Desk & HTML sandbox, Photo/File attach + Image Studio, aur optional on-device `llama.cpp` (Qwen2.5 1.5B GGUF) ko ek unique **Red & Light Studio UI** mein jodta hai.
 
-## New in v2.9.1 (Real-World Upgrade)
+## New in v2.9.2 (Human-Like + PC Workspace + Media Studio)
+
+- **Photo / Image / File Attachment System (`+` button in composer)**
+  - Attach photos (`image/*`) or text/code files (`*/*`) directly in chat with live thumbnail preview chip & remove button.
+  - **Offline:** inspects real image dimensions, size, and dominant average color; reads text/code file previews straight into chat.
+  - **Online (optional Gemini Vision):** sends resized JPEG `inlineData` (max 768px) or file content so Sarvesh can analyze photos & code directly.
+- **Offline Image Studio (`ImageStudioActivity`)**
+  - Create high-res PNG **Posters, Logos, Wallpapers & Graphic Cards** 100% offline (`Crimson`, `Neon`, `Ocean`, `Sunset`, `Minimal` styles; `1:1`, `9:16`, `16:9`), save to `Pictures/Sarvesh` Gallery, share PNG, or generate straight from chat (`"poster banao Happy Birthday Ravi"`).
+- **Human Follow-up Memory (`ContextTracker`)**
+  - Remembers last contact, message, channel, volume, app & AI prompt: `"usko call karo"`, `"wahi message SMS par bhejo"`, `"thoda aur badhao"`, `"wahi app dubara kholo"`, plus varied natural Hinglish/Hindi/English acknowledgments.
+- **PC-Style Multi-Step Routines & Command Chaining (`Workflows`)**
+  - Built-in: `"morning routine"`, `"study mode"`, `"night mode"`, `"coding mode"`.
+  - Create/run/delete custom `;`-separated routines right inside **Control Center > Studio Tools & PC Routines**.
+  - Multi-command chaining: `"torch on karo aur phir battery batao"`.
+- **Offline File Desk & Sandboxed HTML/JS Live Preview (`FileDeskActivity`)**
+  - Local scratchpad tabs, SAF **Open / Save As** for code & text files, monospace editor, and strictly sandboxed offline `WebView` (`blockNetworkLoads = true`, `allowFileAccess = false`) to run HTML/JS mini-apps offline!
+- **Guided Screen Agent + Safety Guard (`JarvisAccessibility`)**
+  - Human-readable `"screen par kya hai"` summary & `"next dabao"` natural tapping.
+  - Strictly blocks auto-clicking sensitive buttons (`Pay Now`, `UPI`, `Transfer`, `Buy`, `Delete Account`, `Uninstall`, `Factory Reset`).
+
+## Previous in v2.9.1 (Real-World Upgrade)
 
 - **Fast Smart Messaging (No Slow Draft Hang)**
   - `"bhai Ravi ko message karo"` jaise bina message body wale commands ab turant (0 ms) draft prompt kholte hain — `WhatsApp` / `SMS` switch pills + `Bolo / Speak` + `Radd` buttons ke saath.

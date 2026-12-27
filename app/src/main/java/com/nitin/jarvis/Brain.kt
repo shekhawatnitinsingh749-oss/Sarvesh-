@@ -27,24 +27,32 @@ object Brain {
         hist: JSONArray,
         q: String,
         lang: String,
+        imageB64: String = "",
+        attachedFileText: String = "",
         err: (String) -> Unit
     ): JSONObject {
         val userName = MemoryStore.getUserName(context)
         val defaultChannel = context.getSharedPreferences("j", Context.MODE_PRIVATE)
             .getString("default_msg_channel", "whatsapp") ?: "whatsapp"
-        Local.parse(q, lang, userName, defaultMsgChannel = defaultChannel)?.let { return it }
+        if (imageB64.isBlank() && attachedFileText.isBlank()) {
+            Local.parse(q, lang, userName, defaultMsgChannel = defaultChannel)?.let { return it }
+        }
 
         val mode = NetworkUtils.brainMode(context)
         val online = NetworkUtils.isOnline(context)
         val key = (context.getSharedPreferences("j", Context.MODE_PRIVATE).getString("key", "") ?: "")
             .filter { !it.isWhitespace() }
-        val memSummary = MemoryStore.contextSummary(context)
+        val memSummary = ContextTracker.summary(context)
+        val effectiveQuery = if (attachedFileText.isNotBlank()) {
+            "$q\n\n[Attached File Content]:\n${attachedFileText.take(4000)}"
+        } else q
 
         fun tryLocalLlm(): JSONObject? {
+            if (imageB64.isNotBlank()) return null
             val engine = LlamaCppEngine.shared ?: return null
             if (!engine.isLoaded) return null
             return try {
-                val prompt = LlamaCppEngine.formatChatPrompt(q, lang, hist, memSummary)
+                val prompt = LlamaCppEngine.formatChatPrompt(effectiveQuery, lang, hist, memSummary)
                 val out = runBlocking { engine.generate(prompt, 192) }
                 if (out.isBlank()) null
                 else JSONObject().put("say", out).put("local", true).put("source", "local_llm")
@@ -56,13 +64,18 @@ object Brain {
 
         fun offlineFallback(): JSONObject {
             val hi = lang == "hi"
+            if (imageB64.isNotBlank()) {
+                val msg = if (hi) "फोटो ऑफलाइन अटैच हो गई है! फोटो के अंदर पढ़कर समझाने के लिए Settings में optional Gemini API key और इंटरनेट चालू करें। पोस्टर/लोगो बनाने के लिए Image Studio ऑफलाइन उपलब्ध है।"
+                else "Photo offline attach ho gayi hai! Photo ke andar dekhkar explain karne ke liye Settings mein optional Gemini API key aur internet ON karein. Poster/logo offline Image Studio mein ban jata hai."
+                return JSONObject().put("say", msg).put("local", true).put("source", "offline_fallback")
+            }
             val hasModel = ModelDownloadManager.existingValidModel(context) != null
             val msg = if (hi) {
                 if (hasModel) "यह सवाल मेरे ऑफलाइन कमांड में नहीं है। Settings में जाकर Load Local AI दबाएँ, ताकि फोन पर ही पूरा AI जवाब दे सके।"
-                else "मैं अभी ऑफलाइन मोड (बिना API की) में हूँ। टॉर्च, कॉल, SMS, अलार्म, शेड्यूल, नोट्स, गणित और कोडिंग गाइड तुरंत चलते हैं। पूरी बातचीत के लिए Settings से Qwen2.5 1.5B ऑफलाइन मॉडल लोड करें।"
+                else "मैं अभी ऑफलाइन मोड (बिना API की) में हूँ। टॉर्च, कॉल, SMS, अलार्म, शेड्यूल, नोट्स, गणित, रूटीन, फाइल डेस्क और इमेज स्टूडियो तुरंत चलते हैं। पूरी बातचीत के लिए Settings से Qwen2.5 1.5B ऑफलाइन मॉडल लोड करें।"
             } else {
                 if (hasModel) "Ye sawaal built-in offline commands mein nahi hai. Settings > Load Local AI dabao taaki Qwen2.5 phone par hi jawab de."
-                else "Main abhi offline mode (bina API key) mein hoon. Torch, call, SMS, alarm, schedule, notes, math aur coding/hacking guides turant chalte hain. Poori open chat ke liye Settings se Qwen2.5 1.5B offline model download/import karke load karo ('help' likhkar saare commands dekho)."
+                else "Main abhi offline mode (bina API key) mein hoon. Torch, call, SMS, alarm, schedule, notes, math, PC routines, File Desk, Image Studio aur Job Helper turant chalte hain. Open chat ke liye Qwen2.5 1.5B local AI load karein."
             }
             return JSONObject().put("say", msg).put("local", true).put("source", "offline_fallback")
         }
@@ -75,7 +88,7 @@ object Brain {
             if (!online || key.isBlank()) {
                 return tryLocalLlm() ?: offlineFallback()
             }
-            val onlineAns = ask(key, hist, q, lang, memSummary, err)
+            val onlineAns = ask(key, hist, effectiveQuery, lang, memSummary, imageB64, err)
             if (onlineAns.optBoolean("ok", true)) return onlineAns
             return tryLocalLlm() ?: onlineAns
         }
@@ -84,7 +97,7 @@ object Brain {
         if (!online || key.isBlank()) {
             return tryLocalLlm() ?: offlineFallback()
         }
-        val onlineAns = ask(key, hist, q, lang, memSummary, err)
+        val onlineAns = ask(key, hist, effectiveQuery, lang, memSummary, imageB64, err)
         if (onlineAns.optBoolean("ok", true)) return onlineAns
         return tryLocalLlm() ?: onlineAns
     }
@@ -130,6 +143,7 @@ object Brain {
         q: String,
         lang: String = "hinglish",
         memoryContext: String = "",
+        imageB64: String = "",
         err: (String) -> Unit
     ): JSONObject {
         val key = keyRaw.filter { !it.isWhitespace() }
@@ -175,7 +189,16 @@ Sirf wahi actions do jo user ne maange. Samay: ${java.util.Date()}$memLine"""
             items.add(JSONObject().put("role", role).put("parts", JSONArray().put(JSONObject().put("text", txt))))
         }
         while (items.isNotEmpty() && items[0].optString("role") == "model") items.removeAt(0)
-        items.add(JSONObject().put("role", "user").put("parts", JSONArray().put(JSONObject().put("text", q))))
+        val userParts = JSONArray().put(JSONObject().put("text", q.ifBlank { "Is photo ko dekhkar batao kya hai." }))
+        if (imageB64.isNotBlank()) {
+            userParts.put(
+                JSONObject().put(
+                    "inlineData",
+                    JSONObject().put("mimeType", "image/jpeg").put("data", imageB64)
+                )
+            )
+        }
+        items.add(JSONObject().put("role", "user").put("parts", userParts))
         val contents = JSONArray(); items.forEach { contents.put(it) }
 
         val errs = StringBuilder()
