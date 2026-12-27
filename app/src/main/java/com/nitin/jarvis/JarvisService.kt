@@ -23,6 +23,10 @@ class JarvisService : Service(), TextToSpeech.OnInitListener {
         @Volatile var log: ((String) -> Unit)? = null
         // 0 = idle, 1 = listening, 2 = thinking, 3 = speaking
         @Volatile var state: ((Int) -> Unit)? = null
+        @Volatile var rms: ((Float) -> Unit)? = null
+        @Volatile var partial: ((String) -> Unit)? = null
+        @Volatile var speakAlert: ((String) -> Unit)? = null
+        @Volatile var inst: JarvisService? = null
     }
 
     private val h = Handler(Looper.getMainLooper())
@@ -42,11 +46,18 @@ class JarvisService : Service(), TextToSpeech.OnInitListener {
     private var recLang: String? = null
     private var ttsReady = false
     private var pendingTalk = false
+    private var appliedVoiceSig = ""
     private val hist = JSONArray()
     private var autoRunnable: Runnable? = null
     private var autoAnswering = false
     private var userAnswered = false
     private var ringNum: String? = null
+
+    // Battery alert anti-spam latches (reset on unplug / level change)
+    private var alertedTargetPct = -1
+    private var alertedFull = false
+    private var alertedLow = false
+
     private val wakeRx = Regex("(sarvesh|sarwesh|servesh|sarvesha|sarvash|सर्वेश|सरवेश|सर्वेस|jarvis|जार्विस)", RegexOption.IGNORE_CASE)
 
     private fun keepListening() = (wake || always || voiceMode) && !paused
@@ -70,15 +81,15 @@ class JarvisService : Service(), TextToSpeech.OnInitListener {
         try { android.media.ToneGenerator(AudioManager.STREAM_ALARM, 60).startTone(kind, ms) } catch (_: Exception) {}
     }
 
-    private fun beep() = tone(android.media.ToneGenerator.TONE_PROP_ACK, 160)
-    private fun blip() = tone(android.media.ToneGenerator.TONE_PROP_BEEP, 110)
+    private fun beep() = tone(android.media.ToneGenerator.TONE_PROP_ACK, 150)
+    private fun blip() = tone(android.media.ToneGenerator.TONE_PROP_BEEP, 90)
 
     private fun setMute(on: Boolean) {
         if (muted == on) return
         val am = getSystemService(AUDIO_SERVICE) as AudioManager
         if (on) {
             mutedStreams = if (voiceMode) {
-                listOf(AudioManager.STREAM_MUSIC, AudioManager.STREAM_SYSTEM, AudioManager.STREAM_NOTIFICATION)
+                listOf(AudioManager.STREAM_SYSTEM, AudioManager.STREAM_NOTIFICATION)
             } else {
                 listOf(AudioManager.STREAM_SYSTEM, AudioManager.STREAM_NOTIFICATION)
             }
@@ -127,8 +138,9 @@ class JarvisService : Service(), TextToSpeech.OnInitListener {
                     i.getStringExtra(TelephonyManager.EXTRA_INCOMING_NUMBER)?.let { ringNum = it }
                     if (autoRunnable == null) {
                         userAnswered = false
+                        val delayMs = if (prefs().getBoolean("away_mode", false)) 12000L else 20000L
                         autoRunnable = Runnable { unanswered() }
-                        h.postDelayed(autoRunnable!!, 20000)
+                        h.postDelayed(autoRunnable!!, delayMs)
                     }
                 }
                 TelephonyManager.EXTRA_STATE_OFFHOOK -> if (!autoAnswering) {
@@ -151,10 +163,62 @@ class JarvisService : Service(), TextToSpeech.OnInitListener {
         }
     }
 
+    // Smart battery monitor: speaks & notifies at configured charge threshold (default 80%), 100%, and 20% low
+    private val batteryRx = object : BroadcastReceiver() {
+        override fun onReceive(c: Context, i: Intent) {
+            val level = i.getIntExtra(BatteryManager.EXTRA_LEVEL, -1)
+            val scale = i.getIntExtra(BatteryManager.EXTRA_SCALE, 100).coerceAtLeast(1)
+            val pct = (level * 100) / scale
+            val status = i.getIntExtra(BatteryManager.EXTRA_STATUS, -1)
+            val charging = status == BatteryManager.BATTERY_STATUS_CHARGING || status == BatteryManager.BATTERY_STATUS_FULL
+            val enabled = prefs().getBoolean("charge_alert_on", true)
+            val targetPct = prefs().getInt("charge_alert_pct", 80).coerceIn(50, 100)
+            val lowEnabled = prefs().getBoolean("low_battery_alert", true)
+
+            if (!charging) {
+                alertedTargetPct = -1
+                alertedFull = false
+                if (lowEnabled && pct <= 20 && !alertedLow) {
+                    alertedLow = true
+                    val msg = if (effLang() == "hi") "बैटरी $pct प्रतिशत बची है, चार्जर लगा लीजिए।"
+                        else "Battery $pct percent bachi hai, charger laga lijiye."
+                    Tasks.notify(c, "Low Battery ($pct%)", msg)
+                    speakOneShot(msg)
+                    note(msg)
+                } else if (pct > 25) {
+                    alertedLow = false
+                }
+                return
+            }
+
+            alertedLow = false
+            if (!enabled) return
+
+            if (pct >= 100 && !alertedFull) {
+                alertedFull = true
+                alertedTargetPct = targetPct
+                val msg = if (effLang() == "hi") "आपका फोन 100 प्रतिशत पूरा चार्ज हो गया है! चार्जर निकाल सकते हैं।"
+                    else "Aapka phone 100 percent full charge ho gaya hai! Charger nikal sakte hain."
+                Tasks.notify(c, "Charge Complete (100%)", msg)
+                speakOneShot(msg)
+                note(msg)
+            } else if (pct >= targetPct && targetPct < 100 && alertedTargetPct != targetPct) {
+                alertedTargetPct = targetPct
+                val msg = if (effLang() == "hi") "आपका फोन $pct प्रतिशत चार्ज हो गया है! बैटरी बचाने के लिए चार्जर निकाल सकते हैं।"
+                    else "Aapka phone $pct percent charge ho gaya hai! Charger nikal sakte hain."
+                Tasks.notify(c, "Phone Charged ($pct%)", msg)
+                speakOneShot(msg)
+                note(msg)
+            }
+        }
+    }
+
     override fun onBind(i: Intent?): IBinder? = null
 
     override fun onCreate() {
         super.onCreate()
+        inst = this
+        speakAlert = { msg -> speakOneShot(msg) }
         val ch = "jarvis"
         (getSystemService(NOTIFICATION_SERVICE) as NotificationManager)
             .createNotificationChannel(NotificationChannel(ch, "Sarvesh", NotificationManager.IMPORTANCE_LOW))
@@ -172,7 +236,7 @@ class JarvisService : Service(), TextToSpeech.OnInitListener {
         )
         val n = Notification.Builder(this, ch)
             .setContentTitle("Sarvesh v2.9 chalu hai")
-            .setContentText("Offline + Voice mode ready • Band karne ke liye niche dabao")
+            .setContentText("Voice + Battery alert + AI Watchdog ready")
             .setSmallIcon(android.R.drawable.ic_btn_speak_now)
             .setContentIntent(openPi)
             .addAction(stopAct)
@@ -181,6 +245,10 @@ class JarvisService : Service(), TextToSpeech.OnInitListener {
         tts = TextToSpeech(this, this)
         val f = IntentFilter(TelephonyManager.ACTION_PHONE_STATE_CHANGED)
         if (Build.VERSION.SDK_INT >= 33) registerReceiver(callRx, f, Context.RECEIVER_EXPORTED) else registerReceiver(callRx, f)
+        val bf = IntentFilter(Intent.ACTION_BATTERY_CHANGED)
+        if (Build.VERSION.SDK_INT >= 33) registerReceiver(batteryRx, bf, Context.RECEIVER_NOT_EXPORTED) else registerReceiver(batteryRx, bf)
+        // Warm launcher app list in background so "open_app" is instant
+        Thread { Match.warmApps(this) }.start()
     }
 
     override fun onStartCommand(i: Intent?, f: Int, id: Int): Int {
@@ -193,6 +261,7 @@ class JarvisService : Service(), TextToSpeech.OnInitListener {
         }
         when (i?.action) {
             "STOP" -> {
+                AppWatch.stop()
                 killRec(); setMute(false); st(0)
                 stopForeground(STOP_FOREGROUND_REMOVE); stopSelf()
                 return START_NOT_STICKY
@@ -205,6 +274,16 @@ class JarvisService : Service(), TextToSpeech.OnInitListener {
                 voiceMode = false; pendingTalk = false
                 sr?.cancel(); st(0)
                 if (keepListening() && ttsReady) listen() else setMute(false)
+            }
+            "INTERRUPT" -> {
+                try { tts.stop() } catch (_: Exception) {}
+                busy = false; paused = false; errCount = 0
+                if (ttsReady) listen()
+            }
+            "PAUSE_TOGGLE" -> {
+                paused = !paused
+                if (paused) { sr?.cancel(); setMute(false); st(0) }
+                else if (keepListening() && ttsReady) listen()
             }
             "TALK" -> {
                 commandMode = true; errCount = 0; paused = false
@@ -233,8 +312,15 @@ class JarvisService : Service(), TextToSpeech.OnInitListener {
         } catch (_: Exception) { null }
     }
 
-    private fun applyVoice() {
+    // Cached voice application — avoids sorting tts.voices on every utterance
+    private fun applyVoice(force: Boolean = false) {
         val lg = prefs().getString("lang", "hi") ?: "hi"
+        val saved = prefs().getString("voice_$lg", "") ?: ""
+        val rate = prefs().getFloat("rate", 1.0f)
+        val sig = "$lg|$saved|$rate"
+        if (!force && sig == appliedVoiceSig) return
+        appliedVoiceSig = sig
+
         val want = if (lg == "hi") Locale("hi", "IN") else Locale("en", "IN")
         val r = tts.setLanguage(want)
         val missing = r == TextToSpeech.LANG_MISSING_DATA || r == TextToSpeech.LANG_NOT_SUPPORTED
@@ -244,13 +330,13 @@ class JarvisService : Service(), TextToSpeech.OnInitListener {
         } else {
             try { voiceFor(lg)?.let { tts.voice = it } } catch (_: Exception) {}
         }
-        tts.setSpeechRate(prefs().getFloat("rate", 1.0f))
+        tts.setSpeechRate(rate)
         tts.setPitch(1.0f)
     }
 
     override fun onInit(s: Int) {
         if (s == TextToSpeech.SUCCESS) {
-            applyVoice()
+            applyVoice(force = true)
             ttsReady = true
             if (pendingTalk || keepListening()) { pendingTalk = false; listen() }
         }
@@ -260,10 +346,18 @@ class JarvisService : Service(), TextToSpeech.OnInitListener {
         convoUntil = System.currentTimeMillis() + 20000
         if (keepListening()) {
             st(1)
-            h.postDelayed({ listen() }, if (fast) 100L else 350L)
+            h.postDelayed({ listen() }, if (fast) 80L else 280L)
         } else {
             setMute(false)
             st(0)
+        }
+    }
+
+    private fun speakOneShot(t: String) {
+        if (!ttsReady || busy) return
+        h.post {
+            applyVoice()
+            try { tts.speak(t, TextToSpeech.QUEUE_FLUSH, null, "alert") } catch (_: Exception) {}
         }
     }
 
@@ -293,7 +387,18 @@ class JarvisService : Service(), TextToSpeech.OnInitListener {
             errCount = 0
             val list = r?.getStringArrayList(SpeechRecognizer.RESULTS_RECOGNITION) ?: arrayListOf()
             val t = list.firstOrNull { wakeRx.containsMatchIn(it) } ?: list.firstOrNull() ?: ""
+            h.post { partial?.invoke(t) }
             handle(t)
+        }
+
+        override fun onPartialResults(p: Bundle?) {
+            val pt = p?.getStringArrayList(SpeechRecognizer.RESULTS_RECOGNITION)?.firstOrNull() ?: return
+            if (pt.isNotBlank()) h.post { partial?.invoke(pt) }
+        }
+
+        override fun onRmsChanged(v: Float) {
+            val norm = ((v + 2f) / 12f).coerceIn(0f, 1f)
+            rms?.invoke(norm)
         }
 
         override fun onError(e: Int) {
@@ -304,14 +409,14 @@ class JarvisService : Service(), TextToSpeech.OnInitListener {
                 if (errCount >= 6) {
                     paused = true; commandMode = false
                     setMute(false); st(0)
-                    note("\u26A0 Mic busy hai. Screen recorder ya dusra assistant band karo, phir Voice mode ya START dobara dabao.")
+                    note("\u26A0 Mic busy hai. Screen recorder ya dusra assistant band karo, phir dobara chalu karo.")
                     return
                 }
             }
             if (e == 12 || e == 13) recLang = "en-IN"
             if (keepListening()) {
-                var d = if (e == SpeechRecognizer.ERROR_RECOGNIZER_BUSY) 1500L else 300L
-                if (e == 11 || e == 5 || e == 12 || e == 13) d = minOf(4000L, 900L * maxOf(1, errCount))
+                var d = if (e == SpeechRecognizer.ERROR_RECOGNIZER_BUSY) 1100L else 200L
+                if (e == 11 || e == 5 || e == 12 || e == 13) d = minOf(3500L, 750L * maxOf(1, errCount))
                 h.postDelayed({ if (!busy) { commandMode = commandMode && e == 7; listen() } }, d)
             } else {
                 commandMode = false
@@ -322,10 +427,8 @@ class JarvisService : Service(), TextToSpeech.OnInitListener {
 
         override fun onReadyForSpeech(p: Bundle?) {}
         override fun onBeginningOfSpeech() { errCount = 0; if (voiceMode || commandMode) blip() }
-        override fun onRmsChanged(v: Float) {}
         override fun onBufferReceived(b: ByteArray?) {}
-        override fun onEndOfSpeech() {}
-        override fun onPartialResults(p: Bundle?) {}
+        override fun onEndOfSpeech() { rms?.invoke(0f) }
         override fun onEvent(t: Int, p: Bundle?) {}
     }
 
@@ -346,15 +449,16 @@ class JarvisService : Service(), TextToSpeech.OnInitListener {
                     Intent(RecognizerIntent.ACTION_RECOGNIZE_SPEECH)
                         .putExtra(RecognizerIntent.EXTRA_LANGUAGE_MODEL, RecognizerIntent.LANGUAGE_MODEL_FREE_FORM)
                         .putExtra(RecognizerIntent.EXTRA_LANGUAGE, code)
+                        .putExtra(RecognizerIntent.EXTRA_PARTIAL_RESULTS, true)
                         .putExtra(RecognizerIntent.EXTRA_PREFER_OFFLINE, preferOffline)
                         .putExtra(RecognizerIntent.EXTRA_CALLING_PACKAGE, packageName)
-                        .putExtra(RecognizerIntent.EXTRA_SPEECH_INPUT_COMPLETE_SILENCE_LENGTH_MILLIS, 1000L)
-                        .putExtra(RecognizerIntent.EXTRA_SPEECH_INPUT_POSSIBLY_COMPLETE_SILENCE_LENGTH_MILLIS, 800L)
-                        .putExtra(RecognizerIntent.EXTRA_MAX_RESULTS, 3)
+                        .putExtra(RecognizerIntent.EXTRA_SPEECH_INPUT_COMPLETE_SILENCE_LENGTH_MILLIS, 850L)
+                        .putExtra(RecognizerIntent.EXTRA_SPEECH_INPUT_POSSIBLY_COMPLETE_SILENCE_LENGTH_MILLIS, 650L)
+                        .putExtra(RecognizerIntent.EXTRA_MAX_RESULTS, 5)
                 )
             } catch (_: Exception) {
                 killRec()
-                h.postDelayed({ listen() }, 800)
+                h.postDelayed({ listen() }, 600)
             }
         }
     }
@@ -438,7 +542,11 @@ class JarvisService : Service(), TextToSpeech.OnInitListener {
     }
 
     override fun onDestroy() {
+        AppWatch.stop()
+        inst = null
+        speakAlert = null
         try { unregisterReceiver(callRx) } catch (_: Exception) {}
+        try { unregisterReceiver(batteryRx) } catch (_: Exception) {}
         setMute(false); st(0); killRec(); tts.shutdown(); super.onDestroy()
     }
 }

@@ -7,28 +7,34 @@ import java.util.Calendar
 import java.util.Date
 import java.util.Locale
 
-// Bina internet / bina API key ke turant chalne wale commands, scheduler, notes, math aur offline answers
+// Bina internet / bina API key ke turant chalne wale commands, smart messaging drafts, scheduler, notes, math aur offline answers
 object Local {
     private val fill = setOf(
         "open", "kholo", "khol", "kholna", "खोलो", "खोल", "खोलना", "ओपन", "chalu", "चालू", "start", "launch", "chalao", "chalaao", "चलाओ", "चला",
         "karo", "करो", "kar", "कर", "do", "दो", "dena", "de", "दे", "देना", "ko", "को", "app", "ऐप", "एप", "please", "pls", "ji", "जी",
-        "mujhe", "मुझे", "mere", "मेरे", "liye", "लिए", "zara", "jara", "ज़रा", "जरा", "par", "pe", "per", "पर", "पे", "me", "mein", "main", "में", "से", "se",
+        "mujhe", "मुझे", "mere", "मेरे", "mera", "मेरा", "liye", "लिए", "zara", "jara", "ज़रा", "जरा", "par", "pe", "per", "पर", "पे", "me", "mein", "main", "में", "से", "se",
         "ka", "ki", "ke", "का", "की", "के", "aur", "और", "search", "सर्च", "dhundo", "dhoondo", "ढूंढो", "ढूँढो", "khojo", "खोजो",
         "play", "प्ले", "dikhao", "दिखाओ", "video", "वीडियो", "videos", "call", "कॉल", "phone", "फोन", "lagao", "लगाओ", "laga", "लगा", "lagana", "dial",
-        "kardo", "करदो", "hai", "है", "tha", "the", "to", "तो", "bhai", "yaar", "sarvesh", "सर्वेश", "jarvis", "जार्विस"
+        "kardo", "करदो", "hai", "है", "tha", "the", "to", "तो", "ek", "एक", "bhai", "भाई", "yaar", "यार", "dost", "दोस्त", "bro", "sir", "arre", "are", "अरे", "oye", "sun", "suno", "सुनो", "sarvesh", "सर्वेश", "jarvis", "जार्विस"
     )
     private val yesW = setOf(
         "haan", "han", "ha", "haa", "haanji", "yes", "yeah", "ok", "okay", "theek", "sahi", "bilkul",
-        "kardo", "lagao", "laga", "bhejo", "kar", "karo", "do", "ji",
-        "हाँ", "हां", "हा", "जी", "ठीक", "सही", "बिल्कुल", "करदो", "करो", "कर", "लगाओ", "लगा", "भेजो", "दो", "ओके"
+        "kardo", "lagao", "laga", "bhejo", "bhej", "send", "kar", "karo", "do", "ji",
+        "हाँ", "हां", "हा", "जी", "ठीक", "सही", "बिल्कुल", "करदो", "करो", "कर", "लगाओ", "लगा", "भेजो", "भेज", "सेंड", "दो", "ओके"
     )
     private val noW = setOf(
-        "nahi", "nahin", "nhi", "nai", "na", "no", "mat", "ruko", "ruk", "cancel", "galat", "band",
-        "नहीं", "नही", "मत", "रुको", "रुक", "रद्द", "गलत", "बंद", "कैंसल"
+        "nahi", "nahin", "nhi", "nai", "na", "no", "mat", "ruko", "ruk", "cancel", "chhodo", "galat", "band",
+        "नहीं", "नही", "मत", "रुको", "रुक", "रद्द", "गलत", "बंद", "कैंसल", "छोड़ो"
     )
     private val ytRx = Regex("(you[ ]*tube|यू[ ]*ट्यूब|यु[ ]*ट्यूब|यूटूब|यू[ ]*टूब)", RegexOption.IGNORE_CASE)
     private val punct = Regex("[,.!?।]")
     private val devDigits = mapOf('०' to '0', '१' to '1', '२' to '2', '३' to '3', '४' to '4', '५' to '5', '६' to '6', '७' to '7', '८' to '8', '९' to '9')
+
+    private val msgNoise = fill + setOf(
+        "message", "msg", "massage", "massege", "masej", "meseg", "sandesh", "sms", "text",
+        "whatsapp", "whatsup", "watsapp", "bhejo", "bhej", "bhejna", "likho", "likh", "send", "karna",
+        "मैसेज", "मेसेज", "संदेश", "एसएमएस", "व्हाट्सएप", "व्हाट्सऐप", "वॉट्सऐप", "व्हाट्सअप", "भेजो", "भेज", "भेजना", "लिखो", "सेंड", "करना", "है"
+    )
 
     private fun normalizeDigits(s: String): String = buildString(s.length) {
         for (ch in s) append(devDigits[ch] ?: ch)
@@ -46,7 +52,13 @@ object Local {
         return !w.any { it in noW } && w.any { it in yesW }
     }
 
-    fun parse(raw: String, lang: String, userName: String = "", nowMs: Long = System.currentTimeMillis()): JSONObject? {
+    fun parse(
+        raw: String,
+        lang: String,
+        userName: String = "",
+        nowMs: Long = System.currentTimeMillis(),
+        defaultMsgChannel: String = "whatsapp"
+    ): JSONObject? {
         val t0 = normalizeDigits(raw.lowercase(Locale.ROOT).trim())
         val t = ytRx.replace(t0, "youtube")
         if (t.isEmpty()) return null
@@ -74,10 +86,36 @@ object Local {
 
         val digits = Regex("[0-9]+")
 
-        // Pending confirmation ("X ko call/SMS/WhatsApp bhejun?"): handle yes/no first
+        // 1. Multi-turn message draft ("bhai Ravi ko message karo" -> user speaks the body next!)
+        val draft = Pending.draft
+        if (draft != null) {
+            if (nowMs - draft.at < 90_000L) {
+                if (isNo(t) && ws.size <= 3) {
+                    Pending.draft = null
+                    return reply(if (hi) "ठीक है, मैसेज रद्द कर दिया।" else "Theek hai, message radd kar diya.")
+                }
+                // Ignore if user explicitly asks an unrelated hardware command like torch off
+                val isChannelSwitch = ws.size <= 2 && (hasSub("whatsapp", "व्हाट्सएप", "व्हाट्सऐप") || hasWord("sms", "एसएमएस"))
+                if (isChannelSwitch) {
+                    val ch = if (hasSub("whatsapp", "व्हाट्सएप", "व्हाट्सऐप")) "whatsapp" else "sms"
+                    Pending.draft = draft.copy(channel = ch, at = nowMs)
+                    val chName = if (ch == "whatsapp") "WhatsApp" else "SMS"
+                    return reply(if (hi) "ठीक है, ${draft.target} को $chName पर क्या भेजूँ?" else "Theek hai, ${draft.target} ko $chName par kya bhejun?")
+                }
+                Pending.draft = null
+                val body = raw.trim()
+                if (body.isNotBlank()) {
+                    return res(act(draft.channel).put("target", draft.target).put("text", body), say = "")
+                }
+            } else {
+                Pending.draft = null
+            }
+        }
+
+        // 2. Pending confirmation ("X ko call/SMS/WhatsApp bhejun?"): handle yes/no or channel switch first
         val pend = Pending.action
         if (pend != null) {
-            if (nowMs - Pending.at < 90000) {
+            if (nowMs - Pending.at < 90_000L) {
                 if (isNo(t)) {
                     Pending.action = null
                     return reply(if (hi) "ठीक है, रद्द कर दिया।" else "Theek hai, radd kar diya.")
@@ -92,7 +130,7 @@ object Local {
             }
         }
 
-        // Offline task list / clear / delete
+        // 3. Offline task list / clear / delete
         if (hasWord("list_tasks", "clear_tasks") ||
             (hasWord("task", "tasks", "schedule", "scheduled", "reminder", "reminders", "टास्क", "रिमाइंडर", "शेड्यूल") &&
                 hasWord("list", "dikhao", "batao", "show", "kitne", "kya", "देखो", "दिखाओ", "बताओ", "कितने"))) {
@@ -108,12 +146,12 @@ object Local {
             }
         }
 
-        // Offline natural-language scheduler (no API key needed!)
+        // 4. Offline natural-language scheduler (no API key needed!)
         parseSchedule(t, ws, raw, nowMs, hi)?.let { sched ->
             return res(sched, say = "")
         }
 
-        // Offline personal memory: user name & notes
+        // 5. Offline personal memory: user name & notes
         val nameSet = Regex("(?:mera naam|my name is|मेरा नाम)\\s+([\\p{L}]+)(?:\\s+(?:hai|है))?", RegexOption.IGNORE_CASE).find(raw.trim())
         if (nameSet != null && !hasWord("kya", "what", "क्या")) {
             val nm = nameSet.groupValues[1].trim()
@@ -139,31 +177,80 @@ object Local {
             if (body.isNotBlank()) return res(act("note_add").put("text", body), say = "")
         }
 
-        // Immediate SMS / WhatsApp ("Rahul ko whatsapp bhejo hello")
-        val waW = hasSub("whatsapp", "व्हाट्सएप", "व्हाट्सऐप", "वॉट्सऐप", "व्हाट्सअप")
+        // 6. Fast SMART Messaging parser (handles with body AND without body like "bhai Ravi ko message karo"!)
         val hasTimeHint = hasWord("kal", "कल", "parso", "परसों", "baad", "बाद", "baje", "बजे", "roz", "रोज", "daily")
-        if ((waW || hasWord("message", "msg", "मैसेज", "sms", "एसएमएस")) && !hasTimeHint) {
-            val iKo = ws.indexOfFirst { it == "ko" || it == "को" }
-            val verbs = setOf("bhejo", "bhej", "भेजो", "भेज", "likho", "लिखो", "send", "सेंड", "karo", "करो")
-            val iVerb = ws.indexOfFirst { it in verbs }
-            if (iKo > 0 && iVerb > iKo) {
-                val target = ws.subList(0, iKo).filter { it !in fill }.joinToString(" ")
-                var tw = ws.subList(iVerb + 1, ws.size)
-                if (tw.isNotEmpty() && tw[0] in setOf("ki", "कि", "ke", "के", "that")) tw = tw.drop(1)
-                val text = tw.joinToString(" ")
-                if (target.isNotBlank() && text.isNotBlank()) {
-                    return res(act(if (waW) "whatsapp" else "sms").put("target", target).put("text", text))
-                }
-            }
+        if (!hasTimeHint) {
+            parseImmediateMessage(t, raw, ws, hasWord("sms", "एसएमएस"), hasSub("whatsapp", "whatsup", "watsapp", "व्हाट्सएप", "व्हाट्सऐप", "वॉट्सऐप", "व्हाट्सअप"), defaultMsgChannel, hi, nowMs)?.let { return it }
         }
 
-        // Torch / flashlight
+        // 6b. Battery charge alert ("80 percent charge ho jaye to batana", "charge alert 85", "charge alert band karo")
+        if ((hasWord("charge", "charging", "battery", "चार्ज", "चार्जिंग", "बैटरी")) &&
+            (hasWord("alert", "batana", "bata", "bolna", "bol", "btao", "notify", "alarm", "अलर्ट", "बताना", "बोलना", "बोल", "हो जाए", "ho jaye", "ho jaaye") || hasSub("ho jaye", "ho jaaye", "pura charge", "full charge"))) {
+            if (hasWord("off", "band", "disable", "बंद")) {
+                return res(act("battery_alert").put("enabled", false), say = "")
+            }
+            val pct = digits.find(t)?.value?.toIntOrNull()?.coerceIn(50, 100) ?: if (hasWord("full", "pura", "पूरा", "फुल")) 100 else 80
+            return res(act("battery_alert").put("enabled", true).put("percent", pct), say = "")
+        }
+
+        // 6c. Watchdog control ("dhyan band karo", "claude status", "watch band")
+        if ((hasWord("watch", "dhyan", "monitor", "ध्यान", "मॉनिटर")) && hasWord("band", "stop", "off", "hato", "hatao", "बंद", "रोको")) {
+            return res(act("watch_stop"), say = "")
+        }
+        if ((hasWord("watch", "dhyan", "monitor", "claude", "ध्यान") && hasWord("status", "haal", "progress", "kya hua", "स्टेटस", "क्या हुआ"))) {
+            return res(act("watch_status"), say = "")
+        }
+
+        // 6d. Away Mode & Auto-DM ("away mode on", "main bahar ja raha hoon", "auto dm on/off", "auto reply log")
+        if ((hasWord("away", "busy", "bahar", "बाहर", "बिजी", "अवे") && hasWord("mode", "on", "off", "chalu", "band", "ja", "sambhal", "dekh", "baat", "चालू", "बंद", "संभाल", "देख", "बात")) ||
+            ((hasSub("auto dm", "auto-dm", "auto reply", "auto-reply", "ऑटो रिप्लाई", "ऑटो डीएम")) && hasWord("on", "off", "chalu", "band", "enable", "disable", "चालू", "बंद")) ||
+            hasSub("main wapas aa gaya", "wapas aa gaya", "i am back", "kisi ka phone aaye")) {
+            val turnOff = hasWord("off", "band", "disable", "wapas", "बंद", "वापस")
+            return if (turnOff) {
+                res(act("away_mode").put("enabled", false), say = "")
+            } else {
+                res(act("away_mode").put("enabled", true), say = "")
+            }
+        }
+        if (hasSub("auto reply log", "dm log", "away log", "absence mein", "mere bina kya aaya", "किसका मैसेज आया", "ऑटो रिप्लाई लॉग")) {
+            return res(act("away_log"), say = "")
+        }
+
+        // 6e. Offline Job Helper ("resume banao", "cover letter", "hr message", "interview prep", "naukri search ...")
+        if (hasWord("resume", "cv", "biodata", "रिज्यूमे", "बायोडाटा")) {
+            return res(act("job_resume"), say = "")
+        }
+        if (hasSub("cover letter", "कवर लेटर", "job application letter")) {
+            return res(act("job_cover"), say = "")
+        }
+        if (hasSub("hr message", "hr email", "job message", "job dm", "recruiter message", "hr ko message")) {
+            return res(act("job_hr_msg"), say = "")
+        }
+        if (hasSub("interview prep", "interview questions", "interview ki taiyari", "इंटरव्यू")) {
+            return res(act("job_interview"), say = "")
+        }
+        if (hasWord("naukri", "linkedin", "indeed", "internshala", "नौकरी") &&
+            hasWord("search", "find", "dhundo", "khojo", "job", "jobs", "सर्च", "ढूंढो", "जॉब")) {
+            val q = rest(t, setOf("naukri", "linkedin", "indeed", "internshala", "job", "jobs", "नौकरी", "जॉब"))
+            val portal = when {
+                hasWord("linkedin") -> "linkedin"
+                hasWord("indeed") -> "indeed"
+                hasWord("internshala") -> "internshala"
+                else -> "naukri"
+            }
+            return res(act("job_search").put("portal", portal).put("query", q.ifBlank { "developer" }), say = "")
+        }
+
+        // 6f. AI app handoff ("claude se app banana hai", "claude mein likho ...", "chatgpt se pucho ...")
+        parseAiHandoff(t, raw, ws)?.let { return res(it, say = "") }
+
+        // 7. Torch / flashlight
         if (hasWord("torch", "flashlight", "flash", "tarch", "टॉर्च", "टार्च", "फ्लैश")) {
             val off = hasWord("off", "band", "बंद", "बन्द", "bujha", "बुझा")
             return res(act("torch").put("on", !off))
         }
 
-        // Volume
+        // 8. Volume
         if (hasWord("volume", "awaaz", "sound", "वॉल्यूम", "आवाज", "आवाज़") && !hasWord("badlo", "change", "chuno", "test")) {
             val n = digits.find(t)?.value?.take(3)?.toIntOrNull()
             val lvl = n ?: when {
@@ -175,14 +262,14 @@ object Local {
             return res(act("volume").put("level", lvl.coerceIn(0, 100)))
         }
 
-        // Timer
+        // 9. Timer
         if (hasWord("timer", "टाइमर")) {
             val n = digits.find(t)?.value?.toIntOrNull() ?: return null
             val sec = if (hasSub("second", "sec", "सेकंड")) n else if (hasSub("ghant", "hour", "घंट")) n * 3600 else n * 60
             return res(act("timer").put("seconds", sec))
         }
 
-        // Alarm
+        // 10. Alarm
         if (hasWord("alarm", "अलार्म")) {
             val m = Regex("([0-9]{1,2})(?:[:.]([0-9]{2}))?").find(t) ?: return null
             var h = m.groupValues[1].toInt()
@@ -192,12 +279,12 @@ object Local {
             return res(act("alarm").put("hour", h % 24).put("minute", mi.coerceIn(0, 59)))
         }
 
-        // Device info / status
+        // 11. Device info / status
         if (hasWord("ram", "storage", "memory", "space", "phone info", "device info", "device status", "system info", "स्टोरेज", "रैम", "मेमोरी")) {
             return res(act("device_info"), say = "")
         }
 
-        // Battery, time, date
+        // 12. Battery, time, date
         if (hasWord("battery", "charging", "बैटरी")) return res(act("battery"), say = "")
         if (hasSub("kitne baje", "कितने बजे", "time kya", "what time", "टाइम क्या") || t == "time" || t == "samay" || t == "समय") {
             return res(act("time"), say = "")
@@ -206,7 +293,7 @@ object Local {
             return res(act("date"), say = "")
         }
 
-        // Accessibility screen actions
+        // 13. Accessibility screen actions
         if (hasSub("screenshot", "स्क्रीनशॉट", "स्क्रीन शॉट")) return res(act("screenshot"))
         if (hasSub("lock kar", "लॉक कर", "screen lock", "स्क्रीन लॉक", "phone lock")) return res(act("lock"))
         if (hasSub("screen padh", "read screen", "स्क्रीन पढ़", "स्क्रीन पढ")) return res(act("read_screen"), say = "")
@@ -215,18 +302,18 @@ object Local {
             val q = rest(t, setOf("tap", "click", "क्लिक", "टैप"))
             if (q.isNotBlank()) return res(act("click").put("text", q))
         }
-        val typeM = Regex("^(?:type|likho|लिखो)\\s+(.+)", RegexOption.IGNORE_CASE).find(raw.trim())
-        if (typeM != null && !waW && !hasWord("note", "notes", "message", "sms")) {
+        val typeM = Regex("^(?:type\\s+karo|type|yahan\\s+likho|likh\\s+do|likho|टाइप\\s+करो|टाइप|यहाँ\\s+लिखो|लिखो)\\s+(.+)", RegexOption.IGNORE_CASE).find(raw.trim())
+        if (typeM != null && !hasSub("whatsapp", "note", "notes", "message", "sms", "claude", "chatgpt")) {
             val txt = typeM.groupValues[1].trim()
             if (txt.isNotBlank()) return res(act("type").put("text", txt))
         }
 
-        // Call answer / end
+        // 14. Call answer / end
         val callW = hasWord("call", "कॉल", "phone", "फोन")
         if (callW && hasWord("uthao", "utha", "receive", "answer", "उठाओ", "उठा", "रिसीव")) return res(act("answer_call"))
         if (callW && hasWord("kaato", "kaat", "reject", "disconnect", "end", "काटो", "काट")) return res(act("end_call"))
 
-        // Music / media control
+        // 15. Music / media control
         if (hasWord("gaana", "gana", "गाना", "music", "म्यूजिक", "song", "गाने") && !t.contains("youtube")) {
             val cmd = when {
                 hasWord("roko", "rok", "pause", "ruk", "stop", "band", "रोको", "रुको", "बंद") -> "pause"
@@ -238,19 +325,19 @@ object Local {
             if (cmd != null) return res(act("media").put("cmd", cmd))
         }
 
-        // YouTube
+        // 16. YouTube
         if (t.contains("youtube")) {
             val q = rest(t, setOf("youtube", "gaana", "गाना"))
             return if (q.isNotBlank()) res(act("youtube_search").put("query", q)) else res(act("open_app").put("name", "youtube"))
         }
 
-        // Navigation
+        // 17. Navigation
         if (hasWord("navigate", "नेविगेट", "raasta", "रास्ता", "directions", "route") || hasSub("kaise jaun", "कैसे जाऊं")) {
             val q = rest(t, setOf("navigate", "नेविगेट", "raasta", "रास्ता", "directions", "route", "kaise", "jaun", "जाऊं", "जाऊँ", "कैसे", "batao", "बताओ", "bata", "बता"))
             if (q.isNotBlank()) return res(act("navigate").put("place", q))
         }
 
-        // Web search
+        // 18. Web search
         val searchW = hasWord("search", "सर्च", "dhundo", "dhoondo", "ढूंढो", "ढूँढो", "khojo", "खोजो")
         val openWd = hasWord("open", "kholo", "khol", "खोलो", "खोल", "ओपन", "launch")
         if (searchW || (hasWord("google", "गूगल") && !openWd)) {
@@ -258,7 +345,7 @@ object Local {
             if (q.isNotBlank()) return res(act("web_search").put("query", q))
         }
 
-        // Settings shortcuts
+        // 19. Settings shortcuts
         val pg = when {
             hasWord("wifi", "wi-fi", "वाईफाई", "वाई-फाई") || hasSub("वाई फाई") -> "wifi"
             hasWord("bluetooth", "ब्लूटूथ") -> "bluetooth"
@@ -272,7 +359,7 @@ object Local {
         }
         if (pg != null && !hasSub("hack")) return res(act("settings").put("page", pg))
 
-        // Short direct call ("Rahul ko call", "9876543210 dial")
+        // 20. Short direct call ("Ravi ko call", "9876543210 dial")
         if ((callW || hasWord("dial")) && !hasTimeHint) {
             val d = t.filter { it.isDigit() || it == '+' }
             val target = if (d.count { it.isDigit() } >= 5) d else rest(t)
@@ -280,13 +367,13 @@ object Local {
             return res(act("call").put("target", target).put("speaker", true))
         }
 
-        // Navigation global actions (word-boundary safe!)
+        // 21. Navigation global actions
         if (hasWord("notification", "notifications", "नोटिफिकेशन")) return res(act("notifications"))
         if (hasWord("recent", "recents", "रिसेंट")) return res(act("recents"))
         if (t == "home" || hasSub("home screen", "होम स्क्रीन") || t == "होम") return res(act("home"))
         if (hasWord("back", "wapas", "peeche", "वापस", "पीछे") && ws.size <= 3) return res(act("back"))
 
-        // Open app (keep before math/knowledge when explicit open command given)
+        // 22. Open app
         if (hasWord("open", "kholo", "khol", "खोलो", "खोल", "ओपन", "chalu", "चालू", "launch", "chalao", "चलाओ")) {
             val nm = rest(t)
             if (nm.isNotBlank() && nm.split(' ').size <= 3 && !hasWord("python", "kotlin", "java", "javascript", "git", "linux")) {
@@ -294,12 +381,12 @@ object Local {
             }
         }
 
-        // Safe offline calculator & unit conversion
+        // 23. Safe offline calculator & unit conversion
         OfflineMath.tryEvaluate(raw, lang)?.let { (say, det) ->
             return reply(say, det)
         }
 
-        // Built-in offline knowledge, tutor, help, safety refusal & everyday chat
+        // 24. Built-in offline knowledge, tutor, help, safety refusal & everyday chat
         OfflineKnowledge.answer(raw, lang, userName)?.let { (say, det) ->
             return reply(say, det)
         }
@@ -307,7 +394,158 @@ object Local {
         return null
     }
 
-    // Offline scheduler: handles relative ("5 minute baad"), absolute ("kal subah 7 baje"), daily ("roz"), weekly ("har somvar")
+    private fun parseAiHandoff(t: String, raw: String, ws: List<String>): JSONObject? {
+        val aiApps = listOf(
+            Triple("claude", "Claude", setOf("claude", "clod", "claud", "क्लाउड", "क्लॉड")),
+            Triple("chatgpt", "ChatGPT", setOf("chatgpt", "gpt", "चैटजीपीटी")),
+            Triple("gemini", "Gemini", setOf("gemini", "जेमिनी"))
+        )
+        val matched = aiApps.firstOrNull { (_, _, aliases) ->
+            aliases.any { a -> a in ws || t.contains(a) }
+        } ?: return null
+
+        val hasHandoffCue = ws.any {
+            it in setOf(
+                "se", "से", "mein", "me", "में", "banao", "banana", "banwao", "banaye", "banani",
+                "बनाना", "बनाओ", "बनवाओ", "likho", "लिखो", "type", "pucho", "poocho", "पूछो",
+                "dhyan", "watch", "monitor", "ध्यान", "open", "khol", "kholo", "खोलो", "prompt", "bolo", "बोलो"
+            )
+        }
+        if (!hasHandoffCue) return null
+
+        val appName = matched.second
+        val lowerRaw = raw.trim()
+        // Extract prompt cleanly if user specified what to ask/build
+        val skipOnlyOpen = ws.size <= 3 && ws.any { it in setOf("open", "kholo", "khol", "खोलो", "खोल") } &&
+            !ws.any { it in setOf("banao", "banana", "banwao", "likho", "type", "pucho", "dhyan", "watch", "monitor", "prompt") }
+        if (skipOnlyOpen) return null // let normal open_app handle "claude kholo"
+
+        val prompt = Regex(
+            "(?:claude|clod|claud|chatgpt|gpt|gemini|क्लाउड|क्लॉड|चैटजीपीटी|जेमिनी)\\s+(?:se|से|mein|me|में|par|pe|पर|open\\s+kar(?:ke)?|khol(?:kar|ke)?)?\\s*(?:bolo|likho|type\\s+karo|type|pucho|poocho|ki|कि|ye|यह)?\\s*(.+)",
+            RegexOption.IGNORE_CASE
+        ).find(lowerRaw)?.groupValues?.get(1)?.trim()
+            ?.replace(Regex("\\s*(?:aur|and|ओर|और)?\\s*(?:uska|iska|unke)?\\s*(?:pura|poora|full)?\\s*(?:dhyan|dhyaan|watch|monitor|ध्यान).*$", RegexOption.IGNORE_CASE), "")
+            ?.trim()
+            ?: ""
+
+        return JSONObject()
+            .put("type", "ai_handoff")
+            .put("app", appName)
+            .put("prompt", prompt)
+            .put("watch", true)
+    }
+
+    private fun parseImmediateMessage(
+        t: String,
+        raw: String,
+        ws: List<String>,
+        isSmsExplicit: Boolean,
+        isWaExplicit: Boolean,
+        defaultChannel: String,
+        hi: Boolean,
+        nowMs: Long
+    ): JSONObject? {
+        val msgWords = setOf(
+            "message", "msg", "massage", "massege", "masej", "meseg", "sandesh", "sms", "text",
+            "whatsapp", "whatsup", "watsapp", "मैसेज", "मेसेज", "संदेश", "एसएमएस", "व्हाट्सएप", "व्हाट्सऐप", "वॉट्सऐप", "व्हाट्सअप"
+        )
+        val hasMsgCue = isWaExplicit || isSmsExplicit || ws.any { it in msgWords }
+        if (!hasMsgCue) return null
+        // Don't hijack "open whatsapp" or "whatsapp kholo"
+        if (ws.any { it in setOf("open", "kholo", "khol", "खोलो", "खोल", "ओपन", "launch") } &&
+            !ws.any { it in setOf("ko", "को", "to", "bhejo", "भेजो", "send", "karo", "करो") }) {
+            return null
+        }
+
+        val channel = when {
+            isWaExplicit -> "whatsapp"
+            isSmsExplicit -> "sms"
+            else -> if (defaultChannel == "sms") "sms" else "whatsapp"
+        }
+        val chLabel = if (channel == "whatsapp") "WhatsApp" else "SMS"
+
+        val verbs = setOf("bhejo", "bhej", "bhejna", "भेजो", "भेज", "भेजना", "likho", "लिखो", "send", "सेंड", "karo", "kar", "करो", "कर", "kardo", "करदो", "bolo", "बोलो")
+        val rawWords = raw.trim().replace(punct, " ").split(Regex("\\s+")).filter { it.isNotBlank() }
+
+        // Pattern A: "[bhai] Ravi ko [whatsapp/sms] [bhejo/karo] [ki] <optional text>"
+        val iKo = ws.indexOfFirst { it == "ko" || it == "को" }
+        if (iKo > 0) {
+            val target = ws.subList(0, iKo).filter { it !in msgNoise }.joinToString(" ").trim()
+            if (target.isNotBlank() && target.split(' ').size <= 3) {
+                val afterKoWs = ws.subList(iKo + 1, ws.size)
+                val relVerb = afterKoWs.indexOfFirst { it in verbs }
+                val bodyStart = if (relVerb >= 0) iKo + 1 + relVerb + 1 else -1
+
+                var text = ""
+                if (bodyStart >= 0 && bodyStart < rawWords.size) {
+                    var tw = rawWords.subList(bodyStart, rawWords.size)
+                    if (tw.isNotEmpty() && tw[0].lowercase(Locale.ROOT) in setOf("ki", "कि", "ke", "के", "that", "hai", "है", "bhai")) {
+                        tw = tw.drop(1)
+                    }
+                    // Strip trailing filler like "please" / "karo"
+                    text = tw.joinToString(" ").trim()
+                    if (text.lowercase(Locale.ROOT) in setOf("please", "pls", "yaar", "bhai", "karo", "kar", "do", "bhejo", "send", "karna hai")) {
+                        text = ""
+                    }
+                } else if (relVerb < 0) {
+                    // Pattern B: "Ravi ko hello message karo" / "Ravi ko good morning msg bhejo"
+                    val middle = afterKoWs.filter { it !in msgNoise }
+                    if (middle.isNotEmpty()) {
+                        text = middle.joinToString(" ").trim()
+                    }
+                }
+
+                if (text.isNotBlank()) {
+                    return JSONObject()
+                        .put("say", "")
+                        .put("actions", JSONArray().put(JSONObject().put("type", channel).put("target", target).put("text", text)))
+                        .put("local", true)
+                }
+
+                // NO body spoken yet (e.g., "bhai Ravi ko message karo"): INSTANTLY ask instead of slow AI hang!
+                Pending.draft = MsgDraft(target = target, channel = channel, at = nowMs)
+                val displayTarget = target.split(' ').joinToString(" ") { w ->
+                    w.replaceFirstChar { if (it.isLowerCase()) it.titlecase(Locale.ROOT) else it.toString() }
+                }
+                val ask = if (hi) "$displayTarget को $chLabel पर क्या मैसेज भेजूँ?" else "$displayTarget ko $chLabel par kya message bhejun?"
+                return JSONObject()
+                    .put("say", ask)
+                    .put("local", true)
+                    .put("draft_prompt", true)
+                    .put("draft_target", displayTarget)
+                    .put("draft_channel", channel)
+            }
+        }
+
+        // Pattern C: "send message to Ravi <text>" / "whatsapp Ravi <text>" / "message Ravi"
+        val iTo = ws.indexOfFirst { it == "to" }
+        if (iTo >= 0 && iTo + 1 < ws.size) {
+            val target = ws[iTo + 1].takeIf { it !in msgNoise } ?: ""
+            if (target.isNotBlank()) {
+                var body = if (iTo + 2 < rawWords.size) rawWords.subList(iTo + 2, rawWords.size) else emptyList()
+                if (body.isNotEmpty() && body[0].lowercase(Locale.ROOT) in setOf("saying", "that", "ki")) body = body.drop(1)
+                val text = body.joinToString(" ").trim()
+                if (text.isNotBlank()) {
+                    return JSONObject()
+                        .put("say", "")
+                        .put("actions", JSONArray().put(JSONObject().put("type", channel).put("target", target).put("text", text)))
+                        .put("local", true)
+                }
+                Pending.draft = MsgDraft(target = target, channel = channel, at = nowMs)
+                val displayTarget = target.replaceFirstChar { if (it.isLowerCase()) it.titlecase(Locale.ROOT) else it.toString() }
+                val ask = if (hi) "$displayTarget को $chLabel पर क्या मैसेज भेजूँ?" else "$displayTarget ko $chLabel par kya message bhejun?"
+                return JSONObject()
+                    .put("say", ask)
+                    .put("local", true)
+                    .put("draft_prompt", true)
+                    .put("draft_target", displayTarget)
+                    .put("draft_channel", channel)
+            }
+        }
+
+        return null
+    }
+
     private fun parseSchedule(t: String, ws: List<String>, raw: String, nowMs: Long, hi: Boolean): JSONObject? {
         val wordSet = ws.toSet()
         fun has(vararg w: String) = w.any { it in wordSet }
@@ -320,7 +558,6 @@ object Local {
 
         if (!isSchedCue) return null
         if (!remindTrigger && !waW && !smsW && !isPostRemind) return null
-        // Avoid hijacking "alarm" commands
         if (has("alarm", "अलार्म") && !remindTrigger) return null
 
         val cal = Calendar.getInstance().apply { timeInMillis = nowMs }
@@ -330,7 +567,6 @@ object Local {
         var repeat = ""
         var matchedTime = false
 
-        // 1. Relative delay: "5 minute baad" / "2 ghante baad" / "30 sec baad"
         val relM = Regex("([0-9]+)\\s*(sec|second|seconds|सेकंड|min|minute|minutes|मिनट|hr|hrs|hour|hours|ghanta|ghante|घंटा|घंटे)\\s*(?:baad|बाद|mein|me|in)").find(t)
         if (relM != null) {
             val n = relM.groupValues[1].toIntOrNull() ?: return null
@@ -343,7 +579,6 @@ object Local {
             cal.timeInMillis = nowMs + addMs
             matchedTime = true
         } else {
-            // 2. Day / Repeat offset
             val weekMap = mapOf(
                 "somvar" to Calendar.MONDAY, "monday" to Calendar.MONDAY, "mon" to Calendar.MONDAY, "सोमवार" to Calendar.MONDAY,
                 "mangalvar" to Calendar.TUESDAY, "mangalwar" to Calendar.TUESDAY, "tuesday" to Calendar.TUESDAY, "tue" to Calendar.TUESDAY, "मंगलवार" to Calendar.TUESDAY,
@@ -370,7 +605,6 @@ object Local {
                 cal.add(Calendar.DAY_OF_YEAR, 1)
             }
 
-            // 3. Time of day: "7 baje", "7:30 pm", "subah 8", "shaam 6 baje"
             val tm = Regex("([0-9]{1,2})(?:[:.]([0-9]{2}))?\\s*(am|pm|baje|बजे)?").find(t)
             if (tm != null && (tm.groupValues[3].isNotEmpty() || has("baje", "बजे", "am", "pm", "subah", "shaam", "sham", "raat", "dopahar", "सुबह", "शाम", "रात", "दोपहर"))) {
                 var hr = tm.groupValues[1].toIntOrNull() ?: return null
@@ -414,7 +648,6 @@ object Local {
             return null
         }
 
-        // Extract reminder text after "yaad dilao / remind me / ki"
         val rBody = Regex("(?:yaad dilao|yaad dila dena|yaad dilana|remind me to|remind me|remind|याद दिलाओ|याद दिलाना|रिमाइंड करो)\\s+(?:ki|कि|to|that)?\\s*(.+)", RegexOption.IGNORE_CASE)
             .find(raw.trim())?.groupValues?.get(1)?.trim()
             ?.ifBlank { null }

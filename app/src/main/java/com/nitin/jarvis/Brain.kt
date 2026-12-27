@@ -30,7 +30,9 @@ object Brain {
         err: (String) -> Unit
     ): JSONObject {
         val userName = MemoryStore.getUserName(context)
-        Local.parse(q, lang, userName)?.let { return it }
+        val defaultChannel = context.getSharedPreferences("j", Context.MODE_PRIVATE)
+            .getString("default_msg_channel", "whatsapp") ?: "whatsapp"
+        Local.parse(q, lang, userName, defaultMsgChannel = defaultChannel)?.let { return it }
 
         val mode = NetworkUtils.brainMode(context)
         val online = NetworkUtils.isOnline(context)
@@ -189,8 +191,8 @@ Sirf wahi actions do jo user ne maange. Samay: ${java.util.Date()}$memLine"""
                         .put("generationConfig", gc)
                     val c = URL("$BASE/models/$m:generateContent").openConnection() as HttpURLConnection
                     c.requestMethod = "POST"; c.doOutput = true
-                    c.connectTimeout = if (first) 5000 else 8000
-                    c.readTimeout = if (first) 10000 else 25000
+                    c.connectTimeout = if (first) 3500 else 5000
+                    c.readTimeout = if (first) 7000 else 13000
                     c.setRequestProperty("x-goog-api-key", key)
                     c.setRequestProperty("content-type", "application/json")
                     c.outputStream.use { it.write(body.toString().toByteArray()) }

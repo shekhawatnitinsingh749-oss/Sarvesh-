@@ -187,4 +187,67 @@ class OfflineEngineTest {
         assertTrue(out.length <= 220)
         assertTrue(out.endsWith("."))
     }
+
+    @Test
+    fun messageWithoutBodyStartsFastDraftAndFollowupFillsIt() {
+        Pending.draft = null
+        Pending.action = null
+        val ask = Local.parse("bhai Ravi ko message karo", "hinglish")!!
+        assertTrue(ask.optBoolean("draft_prompt"))
+        assertEquals("Ravi", ask.getString("draft_target"))
+        assertNotNull(Pending.draft)
+
+        // Switch channel inline
+        val sw = Local.parse("sms", "hinglish")!!
+        assertTrue(sw.getString("say").contains("SMS"))
+        assertEquals("sms", Pending.draft!!.channel)
+
+        // Provide message body next turn
+        val send = Local.parse("main 10 minute mein aa raha hoon", "hinglish")!!
+        val act = send.getJSONArray("actions").getJSONObject(0)
+        assertEquals("sms", act.getString("type"))
+        assertEquals("ravi", act.getString("target"))
+        assertEquals("main 10 minute mein aa raha hoon", act.getString("text"))
+        assertNull(Pending.draft)
+    }
+
+    @Test
+    fun claudeHandoffBatteryAlertAwayModeAndJobCommandsParse() {
+        val claude = Local.parse("claude se calculator app banana hai aur uska pura dhyan rakhna", "hinglish")!!
+        val cAct = claude.getJSONArray("actions").getJSONObject(0)
+        assertEquals("ai_handoff", cAct.getString("type"))
+        assertEquals("Claude", cAct.getString("app"))
+        assertEquals("calculator app banana hai", cAct.getString("prompt"))
+        assertTrue(cAct.getBoolean("watch"))
+
+        val stopW = Local.parse("watch band karo", "hinglish")!!
+        assertEquals("watch_stop", stopW.getJSONArray("actions").getJSONObject(0).getString("type"))
+
+        val bat80 = Local.parse("80% charge ho jaye to batana", "hinglish")!!
+        val bAct = bat80.getJSONArray("actions").getJSONObject(0)
+        assertEquals("battery_alert", bAct.getString("type"))
+        assertTrue(bAct.getBoolean("enabled"))
+        assertEquals(80, bAct.getInt("percent"))
+
+        val awayOn = Local.parse("kisi ka phone aaye to baat kar lena", "hinglish")!!
+        assertTrue(awayOn.getJSONArray("actions").getJSONObject(0).getBoolean("enabled"))
+        assertEquals("away_mode", awayOn.getJSONArray("actions").getJSONObject(0).getString("type"))
+
+        val awayOff = Local.parse("main wapas aa gaya", "hinglish")!!
+        assertFalse(awayOff.getJSONArray("actions").getJSONObject(0).getBoolean("enabled"))
+
+        val res = Local.parse("resume banao", "hinglish")!!
+        assertEquals("job_resume", res.getJSONArray("actions").getJSONObject(0).getString("type"))
+
+        val cover = Local.parse("cover letter banao", "hinglish")!!
+        assertEquals("job_cover", cover.getJSONArray("actions").getJSONObject(0).getString("type"))
+
+        val hr = Local.parse("hr message", "hinglish")!!
+        assertEquals("job_hr_msg", hr.getJSONArray("actions").getJSONObject(0).getString("type"))
+
+        val typ = Local.parse("type karo hello world", "hinglish")!!
+        val tAct = typ.getJSONArray("actions").getJSONObject(0)
+        assertEquals("type", tAct.getString("type"))
+        assertEquals("hello world", tAct.getString("text"))
+    }
 }

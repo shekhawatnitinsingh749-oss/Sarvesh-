@@ -1,11 +1,13 @@
 package com.nitin.jarvis
 
+import android.Manifest
 import android.app.SearchManager
 import android.content.ClipData
 import android.content.ClipboardManager
 import android.content.Context
 import android.content.Intent
 import android.content.IntentFilter
+import android.content.pm.PackageManager
 import android.hardware.camera2.CameraManager
 import android.media.AudioManager
 import android.net.Uri
@@ -25,15 +27,18 @@ import java.text.SimpleDateFormat
 import java.util.Date
 import java.util.Locale
 
-// Confirmation gate for sensitive actions (SMS, WhatsApp, ambiguous calls, scheduled messages)
+data class MsgDraft(val target: String, val channel: String, val at: Long)
+
+// Confirmation gate for sensitive actions (SMS, WhatsApp, ambiguous calls, scheduled messages) + multi-turn draft slot
 object Pending {
     @Volatile var action: JSONObject? = null
     @Volatile var at: Long = 0L
+    @Volatile var draft: MsgDraft? = null
 }
 
 data class Cand(val name: String, val num: String, val score: Int, val ambiguous: Boolean)
 
-// Hindi/Roman fuzzy matching: "यूट्यूब" == "YouTube"
+// Hindi/Roman fuzzy matching with cached launcher app lookup for instant speed
 object Match {
     private val dev = mapOf(
         'क' to "k", 'ख' to "k", 'ग' to "g", 'घ' to "g", 'ङ' to "n", 'च' to "c", 'छ' to "c", 'ज' to "j", 'झ' to "j", 'ञ' to "n",
@@ -41,6 +46,8 @@ object Match {
         'प' to "p", 'फ' to "f", 'ब' to "b", 'भ' to "b", 'म' to "m", 'य' to "y", 'र' to "r", 'ल' to "l", 'व' to "v",
         'श' to "s", 'ष' to "s", 'स' to "s", 'ह' to "", 'ं' to "n", 'ँ' to "n"
     )
+    @Volatile private var appCache: List<Pair<String, String>> = emptyList()
+    @Volatile private var appCacheAt: Long = 0L
 
     fun skel(s: String): String {
         var t = s.lowercase(Locale.ROOT)
@@ -91,20 +98,33 @@ object Match {
         return if (d <= lim) 2 + d else null
     }
 
+    fun warmApps(c: Context) {
+        try {
+            val pm = c.packageManager
+            val l = pm.queryIntentActivities(Intent(Intent.ACTION_MAIN).addCategory(Intent.CATEGORY_LAUNCHER), 0)
+            appCache = l.map { it.loadLabel(pm).toString() to it.activityInfo.packageName }
+            appCacheAt = System.currentTimeMillis()
+        } catch (_: Exception) {}
+    }
+
     fun app(c: Context, name: String): Pair<String, String>? {
-        val pm = c.packageManager
-        val l = pm.queryIntentActivities(Intent(Intent.ACTION_MAIN).addCategory(Intent.CATEGORY_LAUNCHER), 0)
+        val now = System.currentTimeMillis()
+        if (appCache.isEmpty() || now - appCacheAt > 300_000L) warmApps(c)
         var best: Pair<String, String>? = null
         var bs = 99
-        for (r in l) {
-            val lab = r.loadLabel(pm).toString()
-            val s = score(name, lab) ?: continue
-            if (s < bs) { bs = s; best = Pair(lab, r.activityInfo.packageName) }
+        for (pair in appCache) {
+            val s = score(name, pair.first) ?: continue
+            if (s < bs) {
+                bs = s
+                best = pair
+                if (s == 0) break
+            }
         }
         return best
     }
 
     fun best(c: Context, name: String): Cand? {
+        val cleaned = name.trim()
         val list = ArrayList<Triple<String, String, Int>>()
         try {
             c.contentResolver.query(
@@ -115,9 +135,9 @@ object Match {
                 while (cur.moveToNext()) {
                     val n = cur.getString(0) ?: continue
                     val num = cur.getString(1) ?: continue
-                    var s: Int? = score(name, n)
+                    var s: Int? = score(cleaned, n)
                     for (tok in n.split(' ')) {
-                        val t = score(name, tok)
+                        val t = score(cleaned, tok)
                         if (t != null && (s == null || t < s)) s = t
                     }
                     if (s != null) list.add(Triple(n, num, s))
@@ -152,7 +172,6 @@ object Actions {
         if (a != null) a.startActivity(i) else c.startActivity(i)
     }
 
-    // Result convention: "ok", "!error", "?confirm prompt", "=say" (optionally "=say\u001Fdetail")
     fun sayAndDetail(results: List<String>, defaultSay: String, defaultDetail: String = ""): Pair<String, String> {
         results.firstOrNull { it.startsWith("!") }?.let { return it.substring(1) to defaultDetail }
         results.firstOrNull { it.startsWith("?") }?.let { return it.substring(1) to defaultDetail }
@@ -185,13 +204,38 @@ object Actions {
         return "?" + q
     }
 
+    // Smart fast polling for WhatsApp Send button instead of blind 3.5s delay
+    private fun pollWhatsAppSend(onDone: (Boolean) -> Unit) {
+        val handler = Handler(Looper.getMainLooper())
+        var tries = 0
+        val maxTries = 22 // ~5.5 seconds max, stops immediately once clicked!
+        val task = object : Runnable {
+            override fun run() {
+                tries++
+                val acc = JarvisAccessibility.inst
+                if (acc != null && acc.clickWhatsAppSend()) {
+                    onDone(true)
+                    return
+                }
+                if (tries < maxTries) {
+                    handler.postDelayed(this, 240L)
+                } else {
+                    onDone(false)
+                }
+            }
+        }
+        handler.postDelayed(task, 350L)
+    }
+
     @Suppress("DEPRECATION")
     fun run(c: Context, a: JSONObject, lang: String = "hinglish"): String {
         val hi = lang == "hi"
         fun m(en: String, h: String) = if (hi) h else en
         val acc = JarvisAccessibility.inst
         fun off() = "!" + m("Accessibility ON karo", "एक्सेसिबिलिटी चालू कीजिए")
-        val sure = a.optBoolean("confirmed")
+        val prefs = c.getSharedPreferences("j", Context.MODE_PRIVATE)
+        val sure = a.optBoolean("confirmed") || (prefs.getBoolean("direct_send", false) && a.optBoolean("exact_match"))
+
         return try {
             when (a.optString("type")) {
                 "open_app" -> {
@@ -269,38 +313,79 @@ object Actions {
                 "sms" -> {
                     val txt = a.optString("text")
                     var num = a.optString("number")
+                    var label = num
                     if (num.isBlank()) {
                         val tgt = a.optString("target")
                         val r = resolve(c, tgt)
                         if (r.num == null) return "!" + m("$tgt ka number nahi mila", "$tgt का नंबर नहीं मिला")
                         num = r.num
-                        if (!sure) return ask(a, num, m("${r.label} ko SMS bhejun: $txt ?", "${r.label} को SMS भेजूँ: $txt ?"))
+                        label = r.label
+                        if (!a.optBoolean("confirmed") && !(prefs.getBoolean("direct_send", false) && r.sure)) {
+                            return ask(JSONObject(a.toString()).put("exact_match", r.sure), num, m("${r.label} ko SMS bhejun: \"$txt\"?", "${r.label} को SMS भेजूँ: \"$txt\"?"))
+                        }
                     } else if (!sure) {
-                        return ask(a, num, m("$num par SMS bhejun: $txt ?", "$num पर SMS भेजूँ: $txt ?"))
+                        return ask(a, num, m("$num par SMS bhejun: \"$txt\"?", "$num पर SMS भेजूँ: \"$txt\"?"))
+                    }
+                    if (c.checkSelfPermission(Manifest.permission.SEND_SMS) != PackageManager.PERMISSION_GRANTED) {
+                        return "!" + m("SMS permission nahi hai. Settings > Permissions allow karo.", "SMS अनुमति नहीं है। Settings > Permissions चालू कीजिए।")
                     }
                     val sm = if (Build.VERSION.SDK_INT >= 31) c.getSystemService(SmsManager::class.java) else SmsManager.getDefault()
                     sm.sendMultipartTextMessage(num, null, sm.divideMessage(txt), null, null)
-                    "ok"
+                    "=" + m("$label ko SMS bhej diya", "$label को SMS भेज दिया")
                 }
                 "whatsapp" -> {
                     val txt = a.optString("text")
                     var num0 = a.optString("number")
+                    var label = num0
                     if (num0.isBlank()) {
                         val tgt = a.optString("target", a.optString("number"))
                         val r = resolve(c, tgt)
                         if (r.num == null) return "!" + m("$tgt ka number nahi mila", "$tgt का नंबर नहीं मिला")
                         num0 = r.num
-                        if (!sure) return ask(a, num0, m("${r.label} ko WhatsApp par bhejun: $txt ?", "${r.label} को WhatsApp पर भेजूँ: $txt ?"))
+                        label = r.label
+                        if (!a.optBoolean("confirmed") && !(prefs.getBoolean("direct_send", false) && r.sure)) {
+                            return ask(JSONObject(a.toString()).put("exact_match", r.sure), num0, m("${r.label} ko WhatsApp bhejun: \"$txt\"?", "${r.label} को WhatsApp भेजूँ: \"$txt\"?"))
+                        }
                     } else if (!sure) {
-                        return ask(a, num0, m("$num0 par WhatsApp bhejun: $txt ?", "$num0 पर WhatsApp भेजूँ: $txt ?"))
+                        return ask(a, num0, m("$num0 par WhatsApp bhejun: \"$txt\"?", "$num0 पर WhatsApp भेजूँ: \"$txt\"?"))
                     }
+
                     var num = num0.filter { it.isDigit() }
                     if (num.length == 10) num = "91$num"
-                    val u = Uri.parse("https://wa.me/$num?text=" + Uri.encode(txt))
-                    try { launch(c, Intent(Intent.ACTION_VIEW, u).setPackage("com.whatsapp")) }
-                    catch (_: Exception) { launch(c, Intent(Intent.ACTION_VIEW, u)) }
-                    if (txt.isNotBlank()) Handler(Looper.getMainLooper()).postDelayed({ JarvisAccessibility.inst?.clickText("Send") }, 3500)
-                    "ok"
+
+                    // Direct whatsapp:// deep link opens chat FAST (no slow wa.me web redirect!)
+                    val deepUri = Uri.parse("whatsapp://send?phone=$num&text=" + Uri.encode(txt))
+                    val webUri = Uri.parse("https://wa.me/$num?text=" + Uri.encode(txt))
+                    var opened = false
+                    for (pkg in listOf("com.whatsapp", "com.whatsapp.w4b")) {
+                        try {
+                            launch(c, Intent(Intent.ACTION_VIEW, deepUri).setPackage(pkg))
+                            opened = true
+                            break
+                        } catch (_: Exception) {}
+                    }
+                    if (!opened) {
+                        launch(c, Intent(Intent.ACTION_VIEW, webUri))
+                    }
+
+                    val autoSend = prefs.getBoolean("wa_autosend", true)
+                    if (txt.isNotBlank() && autoSend) {
+                        if (JarvisAccessibility.inst != null) {
+                            pollWhatsAppSend { clicked ->
+                                if (!clicked) {
+                                    JarvisService.log?.invoke("\u26A0 WhatsApp Send button auto-click nahi hua — bas ek baar Send daba dein.")
+                                }
+                            }
+                            "=" + m("$label ko WhatsApp bhej raha hoon…", "$label को WhatsApp भेज रहा हूँ…")
+                        } else {
+                            "=" + m(
+                                "WhatsApp khul gaya hai (draft). Auto-send ke liye Settings mein Accessibility ON karo!",
+                                "WhatsApp खुल गया है (ड्राफ्ट)। ऑटो-सेंड के लिए Settings में एक्सेसिबिलिटी ON कीजिए!"
+                            )
+                        }
+                    } else {
+                        "=" + m("$label ki WhatsApp chat khol di", "$label की WhatsApp चैट खोल दी")
+                    }
                 }
                 "remind" -> {
                     val txt = a.optString("text")
@@ -438,6 +523,163 @@ object Actions {
                     val d = SimpleDateFormat("EEEE, d MMMM yyyy", Locale.ENGLISH).format(Date())
                     "=" + m("Aaj $d hai", "आज $d है")
                 }
+                "battery_alert" -> {
+                    val en = a.optBoolean("enabled", true)
+                    val pct = a.optInt("percent", prefs.getInt("charge_alert_pct", 80)).coerceIn(50, 100)
+                    prefs.edit().putBoolean("charge_alert_on", en).putInt("charge_alert_pct", pct).apply()
+                    if (en) {
+                        "=" + m("Theek hai, $pct percent charge hone par bata dunga!", "ठीक है, $pct प्रतिशत चार्ज होने पर बता दूँगा!")
+                    } else {
+                        "=" + m("Battery charge alert band kar diya.", "बैटरी चार्ज अलर्ट बंद कर दिया।")
+                    }
+                }
+                "away_mode" -> {
+                    val en = a.optBoolean("enabled", true)
+                    prefs.edit().putBoolean("away_mode", en).putBoolean("auto_dm_on", en).apply()
+                    if (en) {
+                        val nlOn = SarveshNotificationListener.isEnabledInSettings(c)
+                        val note = if (nlOn) {
+                            m(
+                                "Away Mode ON hai! Ab unanswered call par SMS/speaker reply aur WhatsApp, Instagram DM, SMS, Telegram par Auto-DM jayega.",
+                                "अवे मोड ON है! अब कॉल पर SMS/स्पीकर रिप्लाई और WhatsApp, Instagram DM, SMS, Telegram पर ऑटो-DM जाएगा।"
+                            )
+                        } else {
+                            m(
+                                "Away Mode ON hai (call SMS ready). WhatsApp/Instagram Auto-DM ke liye Settings > Notification Access ON karo!",
+                                "अवे मोड ON है (कॉल SMS तैयार)। WhatsApp/Instagram ऑटो-DM के लिए Settings > Notification Access ON कीजिए!"
+                            )
+                        }
+                        "=" + note
+                    } else {
+                        val cnt = SarveshNotificationListener.logCount(c)
+                        "=" + m(
+                            "Welcome back! Away Mode & Auto-DM band kar diya. Kul $cnt auto-reply bheje gaye.",
+                            "स्वागत है! अवे मोड और ऑटो-DM बंद कर दिया। कुल $cnt ऑटो-रिप्लाई भेजे गए।"
+                        )
+                    }
+                }
+                "away_log" -> {
+                    val (say, det) = SarveshNotificationListener.formatLog(c, lang)
+                    "=" + if (det.isNotBlank()) "$say$DETAIL_SEP$det" else say
+                }
+                "job_resume" -> {
+                    val prof = JobHelper.getProfile(c)
+                    val res = JobHelper.resumeTemplate(prof)
+                    (c.getSystemService(Context.CLIPBOARD_SERVICE) as ClipboardManager)
+                        .setPrimaryClip(ClipData.newPlainText("sarvesh_resume", res))
+                    "=" + m("Resume template ready aur copy ho gaya!", "रिज्यूमे टेम्पलेट तैयार और कॉपी हो गया!") + DETAIL_SEP + res
+                }
+                "job_cover" -> {
+                    val prof = JobHelper.getProfile(c)
+                    val res = JobHelper.coverLetter(prof)
+                    (c.getSystemService(Context.CLIPBOARD_SERVICE) as ClipboardManager)
+                        .setPrimaryClip(ClipData.newPlainText("sarvesh_cover", res))
+                    "=" + m("Cover letter ready aur copy ho gaya!", "कवर लेटर तैयार और कॉपी हो गया!") + DETAIL_SEP + res
+                }
+                "job_hr_msg" -> {
+                    val prof = JobHelper.getProfile(c)
+                    val res = JobHelper.hrColdMessage(prof)
+                    (c.getSystemService(Context.CLIPBOARD_SERVICE) as ClipboardManager)
+                        .setPrimaryClip(ClipData.newPlainText("sarvesh_hr", res))
+                    "=" + m("HR message ready aur copy ho gaya! WhatsApp/LinkedIn/Email par paste karke bhejo.", "HR मैसेज तैयार और कॉपी हो गया!") + DETAIL_SEP + res
+                }
+                "job_interview" -> {
+                    val prof = JobHelper.getProfile(c)
+                    val res = JobHelper.interviewPrep(prof.optString("role", "Developer"))
+                    "=" + m("Interview prep guide screen par hai!", "इंटरव्यू तैयारी गाइड स्क्रीन पर है!") + DETAIL_SEP + res
+                }
+                "job_search" -> {
+                    if (!NetworkUtils.isOnline(c)) {
+                        return "!" + m("Job portal kholne ke liye internet chalu karo. Offline resume/cover letter ready hai!", "जॉब पोर्टल के लिए इंटरनेट चालू कीजिए। ऑफलाइन रिज्यूमे/कवर लेटर तैयार है!")
+                    }
+                    val q = a.optString("query", "developer")
+                    val portal = a.optString("portal", "naukri")
+                    val url = when (portal) {
+                        "linkedin" -> "https://www.linkedin.com/jobs/search/?keywords=" + Uri.encode(q)
+                        "indeed" -> "https://in.indeed.com/jobs?q=" + Uri.encode(q)
+                        "internshala" -> "https://internshala.com/internships/keywords-" + Uri.encode(q)
+                        else -> "https://www.naukri.com/" + Uri.encode(q.replace(" ", "-")) + "-jobs"
+                    }
+                    launch(c, Intent(Intent.ACTION_VIEW, Uri.parse(url)))
+                    "=" + m("$portal par '$q' jobs khol raha hoon.", "$portal पर '$q' जॉब्स खोल रहा हूँ।")
+                }
+                "watch_stop" -> {
+                    AppWatch.stop()
+                    "=" + m("App monitoring band kar di.", "ऐप मॉनिटरिंग बंद कर दी।")
+                }
+                "watch_status" -> {
+                    "=" + AppWatch.summary()
+                }
+                "ai_handoff" -> {
+                    val appName = a.optString("app", "Claude")
+                    val prompt = a.optString("prompt").trim()
+                    val knownPkgs = when (appName.lowercase(Locale.ROOT)) {
+                        "claude" -> listOf("com.anthropic.claude")
+                        "chatgpt" -> listOf("com.openai.chatgpt")
+                        "gemini" -> listOf("com.google.android.apps.bard", "com.google.android.googlequicksearchbox")
+                        else -> emptyList()
+                    }
+                    var matchedPkg = knownPkgs.firstOrNull { c.packageManager.getLaunchIntentForPackage(it) != null }
+                    if (matchedPkg == null) {
+                        matchedPkg = Match.app(c, appName)?.second
+                    }
+                    if (prompt.isNotBlank()) {
+                        (c.getSystemService(Context.CLIPBOARD_SERVICE) as ClipboardManager)
+                            .setPrimaryClip(ClipData.newPlainText("sarvesh_prompt", prompt))
+                    }
+                    val li = if (matchedPkg != null) c.packageManager.getLaunchIntentForPackage(matchedPkg) else null
+                    if (li == null) {
+                        val url = when (appName.lowercase(Locale.ROOT)) {
+                            "claude" -> "https://claude.ai/new"
+                            "chatgpt" -> "https://chatgpt.com"
+                            else -> "https://gemini.google.com"
+                        }
+                        launch(c, Intent(Intent.ACTION_VIEW, Uri.parse(url)))
+                        return "=" + m(
+                            "$appName app nahi mila, browser mein khol diya hai. Prompt clipboard par copy hai!",
+                            "$appName ऐप नहीं मिला, ब्राउज़र में खोल दिया है। प्रॉम्प्ट क्लिपबोर्ड पर कॉपी है!"
+                        )
+                    }
+                    launch(c, li)
+                    val targetPkg = matchedPkg ?: return "ok"
+                    val watchPkgs = setOf(targetPkg)
+                    val autoTypeOn = JarvisAccessibility.inst != null
+                    if (prompt.isNotBlank() && autoTypeOn) {
+                        val h = Handler(Looper.getMainLooper())
+                        var tries = 0
+                        val r = object : Runnable {
+                            override fun run() {
+                                tries++
+                                val okType = JarvisAccessibility.inst?.enterTextInPackage(watchPkgs, prompt, autoClickSend = false) == true
+                                if (okType) {
+                                    JarvisService.log?.invoke("$appName mein prompt type ho gaya! Check karke Send daba dein.")
+                                } else if (tries < 14) {
+                                    h.postDelayed(this, 320L)
+                                } else {
+                                    JarvisService.log?.invoke("$appName khul gaya hai — prompt clipboard par ready hai, paste kar dein.")
+                                }
+                            }
+                        }
+                        h.postDelayed(r, 700L)
+                    }
+                    if (a.optBoolean("watch", true)) {
+                        AppWatch.start(c, appName, targetPkg) { alertMsg ->
+                            JarvisService.speakAlert?.invoke(alertMsg)
+                            JarvisService.log?.invoke(alertMsg)
+                        }
+                    }
+                    if (autoTypeOn) {
+                        "=" + m(
+                            "$appName khol diya hai, prompt type kar raha hoon aur uska pura dhyan rakh raha hoon!",
+                            "$appName खोल दिया है, प्रॉम्प्ट टाइप कर रहा हूँ और उसका पूरा ध्यान रख रहा हूँ!"
+                        )
+                    } else {
+                        "=" + m(
+                            "$appName khol diya hai aur prompt clipboard par copy hai. Auto-type aur poora dhyan rakhne ke liye Accessibility ON karo.",
+                            "$appName खोल दिया है और प्रॉम्प्ट क्लिपबोर्ड पर कॉपी है। ऑटो-टाइप और ध्यान रखने के लिए एक्सेसिबिलिटी ON कीजिए।"
+                        )
+                    }
+                }
                 "back" -> if (acc?.back() == true) "ok" else off()
                 "home" -> if (acc?.home() == true) "ok" else off()
                 "recents" -> if (acc?.recents() == true) "ok" else off()
@@ -446,7 +688,16 @@ object Actions {
                 "lock" -> if (acc?.lock() == true) "ok" else off()
                 "click" -> if (acc == null) off() else if (acc.clickText(a.optString("text"))) "ok" else "!" + m("Screen par nahi mila", "स्क्रीन पर नहीं मिला")
                 "scroll" -> if (acc == null) off() else if (acc.scroll(a.optString("dir") != "up")) "ok" else "!" + m("Scroll nahi ho paya", "स्क्रॉल नहीं हो पाया")
-                "type" -> if (acc == null) off() else if (acc.typeText(a.optString("text"))) "ok" else "!" + m("Likhne ki jagah nahi mili", "लिखने की जगह नहीं मिली")
+                "type" -> {
+                    val txt = a.optString("text")
+                    if (txt.isNotBlank()) {
+                        (c.getSystemService(Context.CLIPBOARD_SERVICE) as ClipboardManager)
+                            .setPrimaryClip(ClipData.newPlainText("sarvesh", txt))
+                    }
+                    if (acc == null) off()
+                    else if (acc.typeText(txt)) "=" + m("Type kar diya!", "टाइप कर दिया!")
+                    else "=" + m("Input box nahi mila — text clipboard par copy hai, paste kar do.", "इनपुट बॉक्स नहीं मिला — टेक्स्ट क्लिपबोर्ड पर कॉपी है, पेस्ट कर दीजिए।")
+                }
                 "read_screen" -> if (acc == null) off() else "=" + acc.screenText().take(400).ifBlank { m("Screen par kuch nahi dikha", "स्क्रीन पर कुछ नहीं दिखा") }
                 else -> "!" + m("Ye kaam mujhe nahi aata", "यह काम मुझे नहीं आता")
             }

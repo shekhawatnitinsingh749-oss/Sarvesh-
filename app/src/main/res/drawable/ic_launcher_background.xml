@@ -1,0 +1,31 @@
+<vector xmlns:android="http://schemas.android.com/apk/res/android"
+    xmlns:aapt="http://schemas.android.com/aapt"
+    android:width="108dp"
+    android:height="108dp"
+    android:viewportWidth="108"
+    android:viewportHeight="108">
+    <path android:pathData="M0,0H108V108H0Z">
+        <aapt:attr name="android:fillColor">
+            <gradient
+                android:type="radial"
+                android:centerX="38"
+                android:centerY="28"
+                android:gradientRadius="92">
+                <item android:color="#FF3B63" android:offset="0.0" />
+                <item android:color="#D7193F" android:offset="0.52" />
+                <item android:color="#6E071D" android:offset="1.0" />
+            </gradient>
+        </aapt:attr>
+    </path>
+    <!-- Subtle concentric radar rings for futuristic AI texture -->
+    <path
+        android:strokeColor="#22FFFFFF"
+        android:strokeWidth="1.2"
+        android:fillColor="#00000000"
+        android:pathData="M54,14A40,40 0 1,1 53.99,14Z" />
+    <path
+        android:strokeColor="#18FFFFFF"
+        android:strokeWidth="1"
+        android:fillColor="#00000000"
+        android:pathData="M54,4A50,50 0 1,1 53.99,4Z" />
+</vector>

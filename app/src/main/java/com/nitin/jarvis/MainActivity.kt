@@ -6,18 +6,20 @@ import android.app.AlertDialog
 import android.app.DownloadManager
 import android.content.ComponentCallbacks2
 import android.content.Intent
+import android.content.IntentFilter
 import android.content.pm.PackageManager
-import android.graphics.Canvas
-import android.graphics.Paint
 import android.graphics.Typeface
 import android.graphics.drawable.GradientDrawable
 import android.net.Uri
+import android.os.BatteryManager
 import android.os.Build
 import android.os.Bundle
 import android.os.Handler
 import android.os.Looper
 import android.provider.Settings
+import android.speech.RecognitionListener
 import android.speech.RecognizerIntent
+import android.speech.SpeechRecognizer
 import android.speech.tts.TextToSpeech
 import android.speech.tts.Voice
 import android.view.Gravity
@@ -32,83 +34,57 @@ import org.json.JSONArray
 import org.json.JSONObject
 import java.util.Locale
 
-// Animated Voice Orb matching Sarvesh Red & Light theme
-class OrbView(c: android.content.Context) : View(c) {
-    var mode = 0
-        set(v) { field = v; invalidate() }
-    private var t = 0f
-    private val paint = Paint(Paint.ANTI_ALIAS_FLAG)
-    private val anim = android.animation.ValueAnimator.ofFloat(0f, 1f).apply {
-        duration = 1600
-        repeatCount = android.animation.ValueAnimator.INFINITE
-        addUpdateListener { t = it.animatedValue as Float; invalidate() }
-    }
-
-    override fun onAttachedToWindow() { super.onAttachedToWindow(); anim.start() }
-    override fun onDetachedFromWindow() { anim.cancel(); super.onDetachedFromWindow() }
-
-    override fun onDraw(cv: Canvas) {
-        val cx = width / 2f
-        val cy = height / 2f
-        val base = minOf(width, height) * 0.19f
-        val color = when (mode) {
-            1 -> 0xFFD7193F.toInt() // listening - Sarvesh Red
-            2 -> 0xFFD97706.toInt() // thinking - Amber
-            3 -> 0xFF1B8A5A.toInt() // speaking - Emerald
-            else -> 0xFFB08E96.toInt() // idle
-        }
-        val amp = when (mode) { 1 -> 0.11f; 2 -> 0.06f; 3 -> 0.22f; else -> 0.03f }
-        val spd = if (mode == 2) 3f else 1f
-        val s = Math.sin(t * spd * 2 * Math.PI).toFloat()
-        val r = base * (1f + amp * s)
-        paint.style = Paint.Style.FILL
-        for (i in 3 downTo 1) {
-            paint.color = color
-            paint.alpha = 26 + (3 - i) * 14
-            cv.drawCircle(cx, cy, r * (1f + 0.30f * i), paint)
-        }
-        paint.color = color
-        paint.alpha = 255
-        cv.drawCircle(cx, cy, r, paint)
-    }
-}
-
 class MainActivity : Activity() {
     companion object {
         private const val REQ_VOICE = 77
         private const val REQ_IMPORT_GGUF = 88
     }
 
-    // Sarvesh V2.9 Red & Light Palette (no black UI)
-    private val bgc = 0xFFFFF5F6.toInt()
-    private val cardc = 0xFFFFFFFF.toInt()
-    private val softRed = 0xFFFCE8EC.toInt()
-    private val borderc = 0xFFF0CFD6.toInt()
-    private val red = 0xFFD7193F.toInt()
-    private val emerald = 0xFF1B8A5A.toInt()
-    private val amber = 0xFFD97706.toInt()
-    private val ink = 0xFF271A1D.toInt()
-    private val mutedInk = 0xFF6E555A.toInt()
-    private val white = 0xFFFFFFFF.toInt()
-
     private var tts: TextToSpeech? = null
+    private var appliedTtsSig = ""
+    private var inlineSr: SpeechRecognizer? = null
+    private var inlineListening = false
+    private var lastPartialText = ""
+
     private val hist = JSONArray()
     private val uiHandler = Handler(Looper.getMainLooper())
     private var dlPollRunnable: Runnable? = null
+    private var bannerPollRunnable: Runnable? = null
 
     private lateinit var msgBox: LinearLayout
     private lateinit var msgScroll: ScrollView
     private lateinit var settings: ScrollView
+    private lateinit var headerBar: LinearLayout
+    private lateinit var settingsHeader: LinearLayout
+    private lateinit var chipScroll: HorizontalScrollView
+    private lateinit var composerWrap: LinearLayout
+    private lateinit var recBar: LinearLayout
+    private lateinit var waveform: WaveformView
+    private lateinit var recStatusTv: TextView
+    private lateinit var micBtnWrap: FrameLayout
+    private lateinit var awayBanner: LinearLayout
+    private lateinit var watchBanner: LinearLayout
+    private lateinit var watchBannerTv: TextView
     private lateinit var statusPill: TextView
+    private lateinit var heroTelemetryTv: TextView
+    private lateinit var ramBar: ProgressBar
+    private lateinit var storageBar: ProgressBar
     private lateinit var modelStatusTv: TextView
     private lateinit var deviceHealthTv: TextView
     private lateinit var dlProgress: ProgressBar
-    private lateinit var wifiOnlyCb: CheckBox
+    private lateinit var permListBox: LinearLayout
+    private lateinit var watchStatusTv: TextView
+    private lateinit var autoDmBadgeTv: TextView
+    private lateinit var waAccBadgeTv: TextView
+    private lateinit var memCountTv: TextView
     private lateinit var input: EditText
     private lateinit var key: EditText
     private lateinit var msg: EditText
-    private lateinit var wk: CheckBox
-    private lateinit var alw: CheckBox
+    private lateinit var wifiOnlySw: Switch
+    private lateinit var wakeSw: Switch
+    private lateinit var alwaysSw: Switch
+    private lateinit var awaySw: Switch
+    private lateinit var autoDmSw: Switch
     private lateinit var orb: OrbView
     private lateinit var orbLabel: TextView
     private lateinit var cap: TextView
@@ -123,64 +99,155 @@ class MainActivity : Activity() {
     private val rates = listOf(0.6f, 0.8f, 1.0f, 1.25f)
     private val modes = listOf(NetworkUtils.MODE_AUTO, NetworkUtils.MODE_OFFLINE, NetworkUtils.MODE_ONLINE)
     private val ctxSizes = listOf(1024, 1536, 2048)
+    private val chargePcts = listOf(80, 85, 90, 100)
 
-    private fun dp(v: Int) = (v * resources.displayMetrics.density).toInt()
-    private fun rounded(fill: Int, r: Int = 18, strokeColor: Int? = null, strokeDp: Int = 1) = GradientDrawable().apply {
-        setColor(fill)
-        cornerRadius = dp(r).toFloat()
-        if (strokeColor != null) setStroke(dp(strokeDp), strokeColor)
-    }
-
+    private fun dp(v: Int) = UiTheme.dp(this, v)
     private fun lang(): String = p.getString("lang", "hi") ?: "hi"
     private fun effLang(): String = if (lang() == "hi" && p.getBoolean("hiMissing", false)) "hinglish" else lang()
     private fun selectedCtx(): Int = p.getInt("local_ctx", 1536).coerceIn(512, 2048)
     private fun scrollDown() { msgScroll.post { msgScroll.fullScroll(View.FOCUS_DOWN) } }
 
+    private fun readBatteryPct(): Int {
+        return try {
+            val bm = getSystemService(BATTERY_SERVICE) as BatteryManager
+            bm.getIntProperty(BatteryManager.BATTERY_PROPERTY_CAPACITY).coerceIn(0, 100)
+        } catch (_: Exception) {
+            val bi = registerReceiver(null, IntentFilter(Intent.ACTION_BATTERY_CHANGED))
+            val lvl = bi?.getIntExtra(BatteryManager.EXTRA_LEVEL, -1) ?: -1
+            val scale = bi?.getIntExtra(BatteryManager.EXTRA_SCALE, 100)?.coerceAtLeast(1) ?: 100
+            if (lvl >= 0) (lvl * 100) / scale else 0
+        }
+    }
+
     private fun refreshStatusPill() {
         val mode = NetworkUtils.brainMode(this)
         val online = NetworkUtils.isOnline(this)
         val hasKey = !(p.getString("key", "") ?: "").isBlank()
+        val away = p.getBoolean("away_mode", false)
         val (label, bg, fg) = when {
-            LlamaCppEngine.isReady() -> Triple("LOCAL AI", 0xFFE3F5EC.toInt(), emerald)
-            mode == NetworkUtils.MODE_OFFLINE -> Triple("OFFLINE", softRed, red)
-            online && hasKey -> Triple("AUTO • ONLINE", 0xFFE3F5EC.toInt(), emerald)
-            else -> Triple("OFFLINE READY", softRed, red)
+            away -> Triple("AWAY • DM", UiTheme.AMBER_BG, UiTheme.AMBER)
+            LlamaCppEngine.isReady() -> Triple("LOCAL AI", UiTheme.EMERALD_BG, UiTheme.EMERALD)
+            mode == NetworkUtils.MODE_OFFLINE -> Triple("OFFLINE", UiTheme.SOFT_RED, UiTheme.RED)
+            online && hasKey -> Triple("AUTO • ON", UiTheme.EMERALD_BG, UiTheme.EMERALD)
+            else -> Triple("OFFLINE READY", UiTheme.SOFT_RED, UiTheme.RED)
         }
         statusPill.text = label
-        statusPill.background = rounded(bg, 14, fg, 1)
+        statusPill.background = UiTheme.round(this, bg, 14, fg, 1)
         statusPill.setTextColor(fg)
+        if (::awayBanner.isInitialized) awayBanner.visibility = if (away) View.VISIBLE else View.GONE
+        if (::watchBanner.isInitialized) {
+            if (AppWatch.isActive) {
+                watchBanner.visibility = View.VISIBLE
+                watchBannerTv.text = "Watching ${AppWatch.activeApp}: ${AppWatch.statusText.take(55)}"
+            } else {
+                watchBanner.visibility = View.GONE
+            }
+        }
     }
 
-    private fun refreshModelPanel() {
-        if (!::modelStatusTv.isInitialized) return
+    private fun refreshLiveDashboard() {
         val h = ModelDownloadManager.deviceHealth(this)
         val freeGb = String.format(Locale.US, "%.1f", h.availStorageMb / 1024.0)
-        deviceHealthTv.text = "RAM: ${h.availRamMb} MB free / ${h.totalRamMb} MB • Storage: $freeGb GB free"
+        val totalGb = String.format(Locale.US, "%.1f", h.totalStorageMb / 1024.0)
+        val usedRamPct = if (h.totalRamMb > 0) (((h.totalRamMb - h.availRamMb) * 100) / h.totalRamMb).toInt().coerceIn(0, 100) else 0
+        val usedStoPct = if (h.totalStorageMb > 0) (((h.totalStorageMb - h.availStorageMb) * 100) / h.totalStorageMb).toInt().coerceIn(0, 100) else 0
+        val bat = readBatteryPct()
+        val net = if (NetworkUtils.isOnline(this)) "Online" else "Offline"
 
-        val existing = ModelDownloadManager.existingValidModel(this)
-        val dlId = ModelDownloadManager.savedDownloadId(this)
-        val dlState = if (dlId >= 0L) ModelDownloadManager.query(this, dlId) else null
-
-        val statusTxt = when {
-            modelBusy -> "Kaam chal raha hai…"
-            LlamaCppEngine.isReady() -> "Loaded: ${ModelDownloadManager.MODEL_NAME} (${LlamaCppEngine.shared?.contextSize} ctx) — 100% offline!"
-            dlState?.status == DownloadManager.STATUS_RUNNING || dlState?.status == DownloadManager.STATUS_PENDING ->
-                "Downloading model… ${dlState.progress}%"
-            existing != null && !LlamaCppEngine.nativeReady ->
-                "GGUF mila (${ModelDownloadManager.modelSizeLabel(existing)}), par is build mein native llama.cpp nahi hai."
-            existing != null ->
-                "GGUF ready (${ModelDownloadManager.modelSizeLabel(existing)}) • 'Load Local AI' dabao."
-            !LlamaCppEngine.nativeReady ->
-                "Built-in offline engine active. Local GGUF AI ke liye native llama.cpp APK chahiye (GitHub Actions build)."
-            else ->
-                "Model installed nahi hai. Built-in offline engine abhi ready hai; full LLM chat ke liye download ya import karo."
+        if (::heroTelemetryTv.isInitialized) {
+            val aiLabel = when {
+                LlamaCppEngine.isReady() -> "Qwen2.5 Local"
+                NetworkUtils.brainMode(this) == NetworkUtils.MODE_OFFLINE -> "Built-in Offline"
+                NetworkUtils.isOnline(this) && !(p.getString("key", "") ?: "").isBlank() -> "Auto + Gemini"
+                else -> "Built-in Offline"
+            }
+            heroTelemetryTv.text = "RAM: ${h.availRamMb} MB free  •  Storage: $freeGb/$totalGb GB  •  Battery: $bat%  •  $net ($aiLabel)"
+            ramBar.progress = usedRamPct
+            storageBar.progress = usedStoPct
         }
-        modelStatusTv.text = statusTxt
-        if (dlState?.status == DownloadManager.STATUS_RUNNING) {
-            dlProgress.visibility = View.VISIBLE
-            dlProgress.progress = dlState.progress
-        } else {
-            dlProgress.visibility = View.GONE
+        if (::deviceHealthTv.isInitialized) {
+            deviceHealthTv.text = "Free RAM: ${h.availRamMb} MB / ${h.totalRamMb} MB  •  Free Storage: $freeGb GB"
+        }
+        if (::modelStatusTv.isInitialized) {
+            val existing = ModelDownloadManager.existingValidModel(this)
+            val dlId = ModelDownloadManager.savedDownloadId(this)
+            val dlState = if (dlId >= 0L) ModelDownloadManager.query(this, dlId) else null
+            modelStatusTv.text = when {
+                modelBusy -> "Kaam chal raha hai…"
+                LlamaCppEngine.isReady() -> "Loaded: ${ModelDownloadManager.MODEL_NAME} (${LlamaCppEngine.shared?.contextSize} ctx)"
+                dlState?.status == DownloadManager.STATUS_RUNNING || dlState?.status == DownloadManager.STATUS_PENDING ->
+                    "Downloading model… ${dlState.progress}%"
+                existing != null && !LlamaCppEngine.nativeReady ->
+                    "GGUF mila (${ModelDownloadManager.modelSizeLabel(existing)}), native engine absent."
+                existing != null ->
+                    "GGUF ready (${ModelDownloadManager.modelSizeLabel(existing)}) • 'Load Local AI' dabao."
+                !LlamaCppEngine.nativeReady ->
+                    "Built-in offline engine active (no native llama.cpp in this build)."
+                else ->
+                    "Model not installed. Built-in offline engine ready; download/import GGUF for open LLM chat."
+            }
+            if (dlState?.status == DownloadManager.STATUS_RUNNING) {
+                dlProgress.visibility = View.VISIBLE
+                dlProgress.progress = dlState.progress
+            } else {
+                dlProgress.visibility = View.GONE
+            }
+        }
+        if (::autoDmBadgeTv.isInitialized) {
+            val nlOk = SarveshNotificationListener.isEnabledInSettings(this)
+            autoDmBadgeTv.text = if (nlOk) "Notification Access: ON" else "Notification Access: OFF"
+            autoDmBadgeTv.setTextColor(if (nlOk) UiTheme.EMERALD else UiTheme.AMBER)
+            autoDmBadgeTv.background = UiTheme.round(this, if (nlOk) UiTheme.EMERALD_BG else UiTheme.AMBER_BG, 10)
+        }
+        if (::waAccBadgeTv.isInitialized) {
+            val a11yOk = JarvisAccessibility.isEnabledInSettings(this)
+            waAccBadgeTv.text = if (a11yOk) "Accessibility: ON" else "Accessibility: OFF"
+            waAccBadgeTv.setTextColor(if (a11yOk) UiTheme.EMERALD else UiTheme.AMBER)
+            waAccBadgeTv.background = UiTheme.round(this, if (a11yOk) UiTheme.EMERALD_BG else UiTheme.AMBER_BG, 10)
+        }
+        if (::watchStatusTv.isInitialized) {
+            watchStatusTv.text = AppWatch.summary()
+        }
+        if (::memCountTv.isInitialized) {
+            memCountTv.text = "Saved Notes: ${MemoryStore.listNotes(this).size}  •  Scheduled Tasks: ${Tasks.count(this)}  •  Auto-DMs: ${SarveshNotificationListener.logCount(this)}"
+        }
+        if (::permListBox.isInitialized) {
+            permListBox.removeAllViews()
+            val items = mutableListOf(
+                "Microphone" to (checkSelfPermission(Manifest.permission.RECORD_AUDIO) == PackageManager.PERMISSION_GRANTED),
+                "Phone Calls" to (checkSelfPermission(Manifest.permission.CALL_PHONE) == PackageManager.PERMISSION_GRANTED),
+                "Contacts" to (checkSelfPermission(Manifest.permission.READ_CONTACTS) == PackageManager.PERMISSION_GRANTED),
+                "Direct SMS" to (checkSelfPermission(Manifest.permission.SEND_SMS) == PackageManager.PERMISSION_GRANTED),
+                "Accessibility (Auto-Send & Watch)" to JarvisAccessibility.isEnabledInSettings(this),
+                "Notification Access (Auto-DM)" to SarveshNotificationListener.isEnabledInSettings(this),
+                "Overlay (Background Launch)" to Settings.canDrawOverlays(this)
+            )
+            if (Build.VERSION.SDK_INT >= 33) {
+                items.add(4, "Notifications" to (checkSelfPermission(Manifest.permission.POST_NOTIFICATIONS) == PackageManager.PERMISSION_GRANTED))
+            }
+            for ((label, ok) in items) {
+                val r = LinearLayout(this).apply {
+                    orientation = LinearLayout.HORIZONTAL
+                    gravity = Gravity.CENTER_VERTICAL
+                    setPadding(0, dp(4), 0, dp(4))
+                }
+                TextView(this).apply {
+                    text = label
+                    textSize = 12.5f
+                    setTextColor(UiTheme.INK)
+                    r.addView(this, LinearLayout.LayoutParams(0, -2, 1f))
+                }
+                TextView(this).apply {
+                    text = if (ok) "OK" else "ALLOW"
+                    textSize = 10.5f
+                    typeface = Typeface.DEFAULT_BOLD
+                    setTextColor(if (ok) UiTheme.EMERALD else UiTheme.RED)
+                    background = UiTheme.round(this@MainActivity, if (ok) UiTheme.EMERALD_BG else UiTheme.SOFT_RED, 10)
+                    setPadding(dp(8), dp(2), dp(8), dp(2))
+                    r.addView(this)
+                }
+                permListBox.addView(r)
+            }
         }
         refreshStatusPill()
     }
@@ -192,16 +259,16 @@ class MainActivity : Activity() {
                 val dlId = ModelDownloadManager.savedDownloadId(this@MainActivity)
                 if (dlId < 0L) return
                 val st = ModelDownloadManager.query(this@MainActivity, dlId)
-                refreshModelPanel()
+                refreshLiveDashboard()
                 when (st?.status) {
                     DownloadManager.STATUS_SUCCESSFUL -> {
                         val valid = ModelDownloadManager.validateDownloadedModel(this@MainActivity)
-                        if (valid != null) log("\u2705 Model download & GGUF verify ho gaya! Settings > Load Local AI dabao.")
-                        else log("\u26A0 Download complete par GGUF validation fail hui. Dobara koshish karo.")
+                        if (valid != null) log("Model download & GGUF verify ho gaya! Settings > Load Local AI dabao.")
+                        else log("Download complete par GGUF validation fail hui. Dobara koshish karo.")
                         stopDownloadPolling()
                     }
                     DownloadManager.STATUS_FAILED -> {
-                        log("\u26A0 Model download fail hui (code ${st.reason}). Wi-Fi check karo ya local .gguf import karo.")
+                        log("Model download fail hui (code ${st.reason}). Wi-Fi check karo ya local .gguf import karo.")
                         stopDownloadPolling()
                     }
                     else -> uiHandler.postDelayed(this, 1000L)
@@ -216,43 +283,181 @@ class MainActivity : Activity() {
         dlPollRunnable = null
     }
 
-    private fun bubble(role: String, text: String, selectable: Boolean = false, persist: Boolean = false): TextView {
-        val tv = TextView(this).apply {
-            this.text = text
-            setTextColor(when (role) { "u" -> white; "s" -> mutedInk; else -> ink })
-            textSize = if (role == "s") 12f else 15.5f
-            setLineSpacing(0f, 1.18f)
-            setTextIsSelectable(selectable)
+    private fun startBannerPoll() {
+        bannerPollRunnable?.let { uiHandler.removeCallbacks(it) }
+        bannerPollRunnable = object : Runnable {
+            override fun run() {
+                refreshStatusPill()
+                if (::watchStatusTv.isInitialized && settings.visibility == View.VISIBLE) {
+                    watchStatusTv.text = AppWatch.summary()
+                }
+                uiHandler.postDelayed(this, 2500L)
+            }
         }
-        val lp = LinearLayout.LayoutParams(-2, -2)
-        lp.setMargins(dp(12), dp(5), dp(12), dp(5))
+        uiHandler.postDelayed(bannerPollRunnable!!, 2500L)
+    }
+
+    private fun showChat() {
+        save()
+        settings.visibility = View.GONE
+        settingsHeader.visibility = View.GONE
+        headerBar.visibility = View.VISIBLE
+        msgScroll.visibility = View.VISIBLE
+        chipScroll.visibility = View.VISIBLE
+        composerWrap.visibility = View.VISIBLE
+        refreshStatusPill()
+    }
+
+    private fun showSettings() {
+        stopInlineMic(submit = false)
+        headerBar.visibility = View.GONE
+        msgScroll.visibility = View.GONE
+        chipScroll.visibility = View.GONE
+        composerWrap.visibility = View.GONE
+        settingsHeader.visibility = View.VISIBLE
+        settings.visibility = View.VISIBLE
+        refreshLiveDashboard()
+    }
+
+    private fun bubble(
+        role: String,
+        text: String,
+        selectable: Boolean = false,
+        persist: Boolean = false,
+        badge: String = ""
+    ): View {
         val w = resources.displayMetrics.widthPixels
-        when (role) {
-            "u" -> {
-                tv.background = rounded(red, 20)
-                tv.setPadding(dp(14), dp(10), dp(14), dp(10))
-                lp.gravity = Gravity.END
-                tv.maxWidth = (w * 0.80).toInt()
+        if (role == "u") {
+            val tv = TextView(this).apply {
+                this.text = text
+                setTextColor(UiTheme.WHITE)
+                textSize = 15f
+                setLineSpacing(0f, 1.18f)
+                background = UiTheme.gradientRound(this@MainActivity, UiTheme.RED_LIGHT, UiTheme.RED, 20)
+                setPadding(dp(15), dp(10), dp(15), dp(10))
+                maxWidth = (w * 0.78).toInt()
             }
-            "a" -> {
-                tv.background = rounded(cardc, 18, borderc, 1)
-                tv.setPadding(dp(14), dp(10), dp(14), dp(10))
-                lp.gravity = Gravity.START
-                tv.maxWidth = (w * 0.90).toInt()
+            val lp = LinearLayout.LayoutParams(-2, -2).apply {
+                setMargins(dp(12), dp(5), dp(12), dp(5))
+                gravity = Gravity.END
             }
-            else -> {
-                tv.background = rounded(softRed, 14)
-                tv.setPadding(dp(12), dp(6), dp(12), dp(6))
-                tv.gravity = Gravity.CENTER
-                lp.gravity = Gravity.CENTER_HORIZONTAL
-                tv.maxWidth = (w * 0.92).toInt()
+            msgBox.addView(tv, lp)
+            if (persist) ChatStore.append(this, role, text, selectable)
+            scrollDown()
+            return tv
+        }
+
+        if (role == "s") {
+            val tv = TextView(this).apply {
+                this.text = text
+                setTextColor(UiTheme.MUTED)
+                textSize = 11.5f
+                gravity = Gravity.CENTER
+                background = UiTheme.round(this@MainActivity, UiTheme.SOFT_RED, 14)
+                setPadding(dp(12), dp(6), dp(12), dp(6))
+                maxWidth = (w * 0.90).toInt()
+            }
+            val lp = LinearLayout.LayoutParams(-2, -2).apply {
+                setMargins(dp(12), dp(4), dp(12), dp(4))
+                gravity = Gravity.CENTER_HORIZONTAL
+            }
+            msgBox.addView(tv, lp)
+            scrollDown()
+            return tv
+        }
+
+        // Premium Assistant Card with crimson vertical accent pill
+        val card = LinearLayout(this).apply {
+            orientation = LinearLayout.HORIZONTAL
+            background = UiTheme.round(this@MainActivity, UiTheme.CARD, 18, UiTheme.BORDER, 1)
+            setPadding(dp(10), dp(10), dp(14), dp(10))
+        }
+        val accentBar = View(this).apply {
+            background = UiTheme.round(this@MainActivity, if (selectable) UiTheme.AMBER else UiTheme.RED, 4)
+        }
+        card.addView(accentBar, LinearLayout.LayoutParams(dp(3), -1).apply { rightMargin = dp(10) })
+
+        val col = LinearLayout(this).apply { orientation = LinearLayout.VERTICAL }
+        val topRow = LinearLayout(this).apply { orientation = LinearLayout.HORIZONTAL; gravity = Gravity.CENTER_VERTICAL }
+        TextView(this).apply {
+            this.text = "SARVESH"
+            textSize = 9.5f
+            setTextColor(UiTheme.RED)
+            typeface = Typeface.DEFAULT_BOLD
+            topRow.addView(this)
+        }
+        if (badge.isNotBlank()) {
+            TextView(this).apply {
+                this.text = badge
+                textSize = 8.5f
+                setTextColor(UiTheme.MUTED)
+                background = UiTheme.round(this@MainActivity, UiTheme.BG, 8)
+                setPadding(dp(6), dp(1), dp(6), dp(1))
+                topRow.addView(this, LinearLayout.LayoutParams(-2, -2).apply { leftMargin = dp(6) })
             }
         }
-        tv.layoutParams = lp
-        msgBox.addView(tv)
+        col.addView(topRow)
+
+        val bodyTv = TextView(this).apply {
+            this.text = text
+            setTextColor(UiTheme.INK)
+            textSize = if (selectable) 13.5f else 15f
+            typeface = if (selectable) Typeface.MONOSPACE else Typeface.DEFAULT
+            setLineSpacing(0f, 1.2f)
+            setTextIsSelectable(selectable)
+            if (selectable) {
+                background = UiTheme.round(this@MainActivity, UiTheme.CODE_BG, 10)
+                setPadding(dp(10), dp(8), dp(10), dp(8))
+            }
+        }
+        col.addView(bodyTv, LinearLayout.LayoutParams(-2, -2).apply { topMargin = dp(4) })
+        card.addView(col, LinearLayout.LayoutParams(-2, -2))
+
+        val lp = LinearLayout.LayoutParams(-2, -2).apply {
+            setMargins(dp(12), dp(5), dp(18), dp(5))
+            gravity = Gravity.START
+        }
+        bodyTv.maxWidth = (w * 0.80).toInt()
+        msgBox.addView(card, lp)
         if (persist) ChatStore.append(this, role, text, selectable)
         scrollDown()
-        return tv
+        return card
+    }
+
+    private fun addDraftButtons(currentChannel: String) {
+        val row = LinearLayout(this).apply {
+            orientation = LinearLayout.HORIZONTAL
+            val lp = LinearLayout.LayoutParams(-2, -2)
+            lp.setMargins(dp(14), dp(2), dp(14), dp(8))
+            layoutParams = lp
+        }
+        fun pill(label: String, active: Boolean, onClick: () -> Unit) = Button(this).apply {
+            text = label
+            isAllCaps = false
+            textSize = 12f
+            setTextColor(if (active) UiTheme.WHITE else UiTheme.INK)
+            background = if (active) UiTheme.gradientRound(this@MainActivity, UiTheme.RED_LIGHT, UiTheme.RED, 14)
+            else UiTheme.round(this@MainActivity, UiTheme.SOFT_RED, 14, UiTheme.BORDER, 1)
+            setPadding(dp(12), 0, dp(12), 0)
+            setOnClickListener { onClick() }
+        }
+        row.addView(pill("WhatsApp", currentChannel == "whatsapp") {
+            msgBox.removeView(row)
+            process("whatsapp")
+        }, LinearLayout.LayoutParams(-2, dp(36)))
+        row.addView(pill("SMS", currentChannel == "sms") {
+            msgBox.removeView(row)
+            process("sms")
+        }, LinearLayout.LayoutParams(-2, dp(36)).apply { leftMargin = dp(6) })
+        row.addView(pill("Bolo / Speak", false) {
+            toggleInlineMic()
+        }, LinearLayout.LayoutParams(-2, dp(36)).apply { leftMargin = dp(6) })
+        row.addView(pill("Radd", false) {
+            msgBox.removeView(row)
+            process("cancel")
+        }, LinearLayout.LayoutParams(-2, dp(36)).apply { leftMargin = dp(6) })
+        msgBox.addView(row)
+        scrollDown()
     }
 
     private fun addConfirmButtons() {
@@ -265,8 +470,9 @@ class MainActivity : Activity() {
         val yesBtn = Button(this).apply {
             text = "Haan, bhejo"
             isAllCaps = false
-            setTextColor(white)
-            background = rounded(emerald, 14)
+            textSize = 12.5f
+            setTextColor(UiTheme.WHITE)
+            background = UiTheme.round(this@MainActivity, UiTheme.EMERALD, 14)
             setPadding(dp(14), 0, dp(14), 0)
             setOnClickListener {
                 msgBox.removeView(row)
@@ -276,8 +482,9 @@ class MainActivity : Activity() {
         val noBtn = Button(this).apply {
             text = "Nahi, radd"
             isAllCaps = false
-            setTextColor(red)
-            background = rounded(softRed, 14, red, 1)
+            textSize = 12.5f
+            setTextColor(UiTheme.RED)
+            background = UiTheme.round(this@MainActivity, UiTheme.SOFT_RED, 14, UiTheme.RED, 1)
             setPadding(dp(14), 0, dp(14), 0)
             setOnClickListener {
                 msgBox.removeView(row)
@@ -290,15 +497,68 @@ class MainActivity : Activity() {
         scrollDown()
     }
 
+    private fun addWelcomeHero() {
+        val hero = LinearLayout(this).apply {
+            orientation = LinearLayout.VERTICAL
+            background = UiTheme.gradientRound(this@MainActivity, UiTheme.RED_LIGHT, UiTheme.RED_DARK, 24)
+            setPadding(dp(20), dp(20), dp(20), dp(20))
+        }
+        val topRow = LinearLayout(this).apply { orientation = LinearLayout.HORIZONTAL; gravity = Gravity.CENTER_VERTICAL }
+        topRow.addView(BrandMarkView(this), LinearLayout.LayoutParams(dp(44), dp(44)))
+        val hCol = LinearLayout(this).apply { orientation = LinearLayout.VERTICAL }
+        TextView(this).apply {
+            text = "Namaste! Main Sarvesh V2.9 hoon"
+            textSize = 18f
+            typeface = Typeface.DEFAULT_BOLD
+            setTextColor(UiTheme.WHITE)
+            hCol.addView(this)
+        }
+        TextView(this).apply {
+            text = "Offline-first • Smart Messages • Away Auto-DM • AI Watchdog"
+            textSize = 11.5f
+            setTextColor(0xFFFFD8E0.toInt())
+            hCol.addView(this)
+        }
+        topRow.addView(hCol, LinearLayout.LayoutParams(0, -2, 1f).apply { leftMargin = dp(12) })
+        hero.addView(topRow)
+
+        val grid = LinearLayout(this).apply { orientation = LinearLayout.VERTICAL }
+        val starters = listOf(
+            "bhai Ravi ko message karo" to "80% charge ho jaye to batana",
+            "away mode on" to "claude se calculator app banana hai",
+            "resume banao" to "python sikhao"
+        )
+        for ((a, b) in starters) {
+            val r = LinearLayout(this).apply { orientation = LinearLayout.HORIZONTAL }
+            for (cmd in listOf(a, b)) {
+                val pTv = TextView(this).apply {
+                    text = cmd
+                    textSize = 11.5f
+                    setTextColor(UiTheme.WHITE)
+                    background = UiTheme.round(this@MainActivity, 0x2EFFFFFF, 14, 0x44FFFFFF, 1)
+                    setPadding(dp(11), dp(8), dp(11), dp(8))
+                    setOnClickListener { process(cmd) }
+                }
+                r.addView(pTv, LinearLayout.LayoutParams(0, -2, 1f).apply {
+                    setMargins(dp(3), dp(5), dp(3), dp(0))
+                })
+            }
+            grid.addView(r)
+        }
+        hero.addView(grid, LinearLayout.LayoutParams(-1, -2).apply { topMargin = dp(12) })
+        msgBox.addView(hero, LinearLayout.LayoutParams(-1, -2).apply { setMargins(dp(12), dp(8), dp(12), dp(8)) })
+    }
+
     private fun log(s: String) { bubble("s", s) }
 
     private fun save() {
+        if (!::key.isInitialized) return
         p.edit()
             .putString("key", key.text.toString().filter { !it.isWhitespace() })
             .putString("msg", msg.text.toString().trim())
-            .putBoolean("wake", wk.isChecked)
-            .putBoolean("always", alw.isChecked)
-            .putBoolean("wifi_only_dl", wifiOnlyCb.isChecked)
+            .putBoolean("wake", wakeSw.isChecked)
+            .putBoolean("always", alwaysSw.isChecked)
+            .putBoolean("wifi_only_dl", wifiOnlySw.isChecked)
             .apply()
         refreshStatusPill()
     }
@@ -311,25 +571,31 @@ class MainActivity : Activity() {
         } catch (_: Exception) { emptyList() }
     }
 
-    private fun applyTts() {
+    private fun applyTts(force: Boolean = false) {
         val t = tts ?: return
-        val want = if (lang() == "hi") Locale("hi", "IN") else Locale("en", "IN")
+        val lg = lang()
+        val saved = p.getString("voice_$lg", "") ?: ""
+        val rate = p.getFloat("rate", 1.0f)
+        val sig = "$lg|$saved|$rate"
+        if (!force && sig == appliedTtsSig) return
+        appliedTtsSig = sig
+
+        val want = if (lg == "hi") Locale("hi", "IN") else Locale("en", "IN")
         val r = t.setLanguage(want)
         val missing = r == TextToSpeech.LANG_MISSING_DATA || r == TextToSpeech.LANG_NOT_SUPPORTED
-        p.edit().putBoolean("hiMissing", lang() == "hi" && missing).apply()
+        p.edit().putBoolean("hiMissing", lg == "hi" && missing).apply()
         if (missing) {
             if (!warned) {
                 warned = true
-                runOnUiThread { log("\u26A0 Hindi voice nahi mili, abhi Roman mein bolunga. Hindi offline voice ke liye Phone Settings > Text-to-speech > Google engine > Hindi download karo.") }
+                runOnUiThread { log("Hindi offline voice nahi mili; Roman mein bol raha hoon. Phone Settings > Text-to-speech se Hindi pack download karein.") }
             }
             if (t.setLanguage(Locale("en", "IN")) < TextToSpeech.LANG_AVAILABLE) t.setLanguage(Locale.US)
         } else {
             val vs = voiceList()
-            val saved = p.getString("voice_" + lang(), null)
             val v = vs.firstOrNull { it.name == saved } ?: vs.firstOrNull()
             if (v != null) try { t.voice = v } catch (_: Exception) {}
         }
-        t.setSpeechRate(p.getFloat("rate", 1.0f))
+        t.setSpeechRate(rate)
         t.setPitch(1.0f)
     }
 
@@ -340,30 +606,33 @@ class MainActivity : Activity() {
     }
 
     private fun speak(t: String) {
+        if (t.isBlank()) return
         try { applyTts(); tts?.speak(t, TextToSpeech.QUEUE_FLUSH, null, "u") }
-        catch (_: Exception) { log("\u26A0 Voice output nahi chali") }
+        catch (_: Exception) { log("Voice output nahi chali") }
     }
 
     private fun nextVoice() {
         val vs = voiceList()
-        if (vs.isEmpty()) { log("\u26A0 Is bhasha ki koi voice nahi mili."); return }
+        if (vs.isEmpty()) { log("Is bhasha ki koi voice nahi mili."); return }
         val cur = p.getString("voice_" + lang(), null)
         val idx = vs.indexOfFirst { it.name == cur }
         val ni = ((if (idx < 0) 0 else idx) + 1) % vs.size
         p.edit().putString("voice_" + lang(), vs[ni].name).apply()
+        applyTts(force = true)
         log("Awaaz ${ni + 1} / ${vs.size}: ${vs[ni].name}")
         speak(sample())
     }
 
     private fun pickVoice() {
         val vs = voiceList()
-        if (vs.isEmpty()) { log("\u26A0 Is bhasha ki koi voice nahi mili."); return }
+        if (vs.isEmpty()) { log("Is bhasha ki koi voice nahi mili."); return }
         val names = vs.mapIndexed { i, v ->
             "${i + 1}. ${v.name}" + (if (v.isNetworkConnectionRequired) " (online)" else " (offline)")
         }.toTypedArray()
         AlertDialog.Builder(this).setTitle("Awaaz chuno (offline marked)")
             .setItems(names) { _, w ->
                 p.edit().putString("voice_" + lang(), vs[w].name).apply()
+                applyTts(force = true)
                 log("Awaaz ${w + 1} chuni: ${vs[w].name}")
                 speak(sample())
             }.setNegativeButton("Cancel", null).show()
@@ -373,47 +642,68 @@ class MainActivity : Activity() {
         if (::key.isInitialized) save()
         bubble("u", q, persist = true)
         val lg = effLang()
-        // If user replies haan/nahi to pending confirmation (now cleanly via Local.isYes / Local.isNo)
+        val defChannel = p.getString("default_msg_channel", "whatsapp") ?: "whatsapp"
+
+        // Instant yes/no handling for active Pending confirmation
         val pend = Pending.action
-        if (pend != null && System.currentTimeMillis() - Pending.at < 90000) {
+        if (pend != null && System.currentTimeMillis() - Pending.at < 90_000L && Pending.draft == null) {
             if (Local.isNo(q)) {
                 Pending.action = null
                 val t = if (lg == "hi") "ठीक है, रद्द कर दिया।" else "Theek hai, radd kar diya."
-                bubble("a", t, persist = true); speak(t)
+                bubble("a", t, persist = true, badge = "ACTION"); speak(t)
                 return
             }
             if (Local.isYes(q)) {
                 Pending.action = null
                 pend.put("confirmed", true)
-                val r = Actions.run(this, pend, lg)
-                val (say, det) = Actions.sayAndDetail(listOf(r), if (lg == "hi") "ठीक है" else "Ho gaya")
-                if (say.isNotBlank()) bubble("a", say, persist = true)
-                if (det.isNotBlank()) bubble("a", det, selectable = true, persist = true)
-                speak(Brain.spoken(say))
+                Thread {
+                    val r = Actions.run(this, pend, lg)
+                    val (say, det) = Actions.sayAndDetail(listOf(r), if (lg == "hi") "ठीक है" else "Ho gaya")
+                    runOnUiThread {
+                        if (say.isNotBlank()) bubble("a", say, persist = true, badge = "ACTION")
+                        if (det.isNotBlank()) bubble("a", det, selectable = true, persist = true)
+                        speak(Brain.spoken(say))
+                        refreshStatusPill()
+                    }
+                }.start()
                 return
             }
         }
 
-        val th = bubble("a", "Soch raha hoon…")
+        // Fast local path (0ms — no spinner blink for drafts/instant replies!)
+        val instantLocal = Local.parse(q, lg, MemoryStore.getUserName(this), defaultMsgChannel = defChannel)
+        val th = if (instantLocal == null) bubble("a", "Soch raha hoon…") else null
+
         Thread {
-            val out = try {
-                Brain.respond(this, hist, q, lg) { e -> runOnUiThread { log("\u26A0 $e") } }
+            val out = instantLocal ?: try {
+                Brain.respond(this, hist, q, lg) { e -> runOnUiThread { log(e) } }
             } catch (e: Exception) {
-                runOnUiThread { log("\u26A0 ${e.message}") }
+                runOnUiThread { log(e.message ?: "Error") }
                 JSONObject().put("say", "Kuch gadbad ho gayi.")
             }
             runOnUiThread {
                 try {
-                    msgBox.removeView(th)
+                    if (th != null) msgBox.removeView(th)
                     val isLocal = out.optBoolean("local")
+                    val badge = when {
+                        out.optBoolean("draft_prompt") -> "DRAFT"
+                        out.optString("source") == "local_llm" -> "LOCAL AI"
+                        out.optString("source") == "gemini" -> "GEMINI"
+                        isLocal -> "OFFLINE"
+                        else -> ""
+                    }
                     val acts = out.optJSONArray("actions")
                     val results = ArrayList<String>()
                     if (acts != null) for (i in 0 until acts.length()) results.add(Actions.run(this, acts.getJSONObject(i), lg))
                     val okSay = if (lg == "hi") "ठीक है" else "Ho gaya"
                     val (say, det) = Actions.sayAndDetail(results, out.optString("say", okSay), out.optString("detail"))
-                    if (say.isNotBlank()) bubble("a", say, persist = true)
-                    if (det.isNotBlank()) bubble("a", det, selectable = true, persist = true)
-                    if (results.any { it.startsWith("?") }) addConfirmButtons()
+                    if (say.isNotBlank()) bubble("a", say, persist = true, badge = badge)
+                    if (det.isNotBlank()) bubble("a", det, selectable = true, persist = true, badge = "DETAILS")
+                    if (out.optBoolean("draft_prompt")) {
+                        addDraftButtons(out.optString("draft_channel", defChannel))
+                    } else if (results.any { it.startsWith("?") }) {
+                        addConfirmButtons()
+                    }
                     if (!isLocal || out.optString("source") == "local_llm") {
                         val keep = JSONObject(out.toString()); keep.remove("detail")
                         hist.put(JSONObject().put("role", "user").put("content", q))
@@ -422,13 +712,121 @@ class MainActivity : Activity() {
                     speak(Brain.spoken(say))
                     refreshStatusPill()
                 } catch (e: Exception) {
-                    log("\u26A0 ${e.message}")
+                    log(e.message ?: "Error")
                 }
             }
         }.start()
     }
 
-    private fun startVoice() {
+    // Inline live microphone with RMS waveform + real-time partial transcript
+    private fun toggleInlineMic() {
+        if (checkSelfPermission(Manifest.permission.RECORD_AUDIO) != PackageManager.PERMISSION_GRANTED) {
+            requestPermissions(arrayOf(Manifest.permission.RECORD_AUDIO), 1)
+            log("Microphone permission allow karein, phir mic dabayein.")
+            return
+        }
+        if (inlineListening) {
+            stopInlineMic(submit = true)
+            return
+        }
+        try { tts?.stop() } catch (_: Exception) {}
+        if (!SpeechRecognizer.isRecognitionAvailable(this)) {
+            fallbackVoicePopup()
+            return
+        }
+        lastPartialText = ""
+        inlineListening = true
+        recBar.visibility = View.VISIBLE
+        recStatusTv.text = "Sun raha hoon… bol kar mic dobara dabayein"
+        micBtnWrap.background = UiTheme.gradientRound(this, UiTheme.RED_LIGHT, UiTheme.RED_DARK, 22)
+        (micBtnWrap.getChildAt(0) as? ImageView)?.setColorFilter(UiTheme.WHITE)
+        composerWrap.background = UiTheme.round(this, UiTheme.CARD, 26, UiTheme.RED, 2)
+
+        if (inlineSr == null) {
+            inlineSr = SpeechRecognizer.createSpeechRecognizer(this).apply {
+                setRecognitionListener(object : RecognitionListener {
+                    override fun onReadyForSpeech(params: Bundle?) {
+                        recStatusTv.text = "Boliye…"
+                    }
+                    override fun onBeginningOfSpeech() {
+                        recStatusTv.text = "Sun raha hoon…"
+                    }
+                    override fun onRmsChanged(rmsdB: Float) {
+                        waveform.setRms(((rmsdB + 2f) / 12f).coerceIn(0.08f, 1f))
+                    }
+                    override fun onPartialResults(partialResults: Bundle?) {
+                        val pt = partialResults?.getStringArrayList(SpeechRecognizer.RESULTS_RECOGNITION)?.firstOrNull() ?: return
+                        if (pt.isNotBlank()) {
+                            lastPartialText = pt
+                            input.setText(pt)
+                            input.setSelection(pt.length)
+                        }
+                    }
+                    override fun onResults(results: Bundle?) {
+                        val best = results?.getStringArrayList(SpeechRecognizer.RESULTS_RECOGNITION)?.firstOrNull()?.trim().orEmpty()
+                        val finalTxt = best.ifBlank { lastPartialText.trim() }
+                        stopInlineMic(submit = false)
+                        if (finalTxt.isNotBlank()) {
+                            input.setText("")
+                            process(finalTxt)
+                        } else {
+                            log("Kuch suna nahi — dobara bolein.")
+                        }
+                    }
+                    override fun onError(error: Int) {
+                        val keep = lastPartialText.trim()
+                        stopInlineMic(submit = false)
+                        if (keep.isNotBlank() && (error == SpeechRecognizer.ERROR_SPEECH_TIMEOUT || error == SpeechRecognizer.ERROR_NO_MATCH)) {
+                            input.setText("")
+                            process(keep)
+                        } else if (error != SpeechRecognizer.ERROR_CLIENT && error != SpeechRecognizer.ERROR_NO_MATCH) {
+                            log("Mic error ($error) — dobara koshish karein.")
+                        }
+                    }
+                    override fun onBufferReceived(buffer: ByteArray?) {}
+                    override fun onEndOfSpeech() { recStatusTv.text = "Samajh raha hoon…" }
+                    override fun onEvent(eventType: Int, params: Bundle?) {}
+                })
+            }
+        }
+        val preferOffline = NetworkUtils.brainMode(this) == NetworkUtils.MODE_OFFLINE || !NetworkUtils.isOnline(this)
+        try {
+            inlineSr?.startListening(
+                Intent(RecognizerIntent.ACTION_RECOGNIZE_SPEECH)
+                    .putExtra(RecognizerIntent.EXTRA_LANGUAGE_MODEL, RecognizerIntent.LANGUAGE_MODEL_FREE_FORM)
+                    .putExtra(RecognizerIntent.EXTRA_LANGUAGE, if (lang() == "en") "en-IN" else "hi-IN")
+                    .putExtra(RecognizerIntent.EXTRA_PARTIAL_RESULTS, true)
+                    .putExtra(RecognizerIntent.EXTRA_PREFER_OFFLINE, preferOffline)
+                    .putExtra(RecognizerIntent.EXTRA_SPEECH_INPUT_COMPLETE_SILENCE_LENGTH_MILLIS, 950L)
+                    .putExtra(RecognizerIntent.EXTRA_SPEECH_INPUT_POSSIBLY_COMPLETE_SILENCE_LENGTH_MILLIS, 700L)
+                    .putExtra(RecognizerIntent.EXTRA_MAX_RESULTS, 5)
+            )
+        } catch (_: Exception) {
+            stopInlineMic(submit = false)
+            fallbackVoicePopup()
+        }
+    }
+
+    private fun stopInlineMic(submit: Boolean) {
+        if (!inlineListening && !submit) return
+        val pendingText = lastPartialText.trim()
+        inlineListening = false
+        recBar.visibility = View.GONE
+        waveform.setRms(0.1f)
+        micBtnWrap.background = UiTheme.round(this, UiTheme.SOFT_RED, 22)
+        (micBtnWrap.getChildAt(0) as? ImageView)?.setColorFilter(UiTheme.RED)
+        composerWrap.background = UiTheme.round(this, UiTheme.CARD, 26, UiTheme.BORDER, 1)
+        try {
+            if (submit) inlineSr?.stopListening() else inlineSr?.cancel()
+        } catch (_: Exception) {}
+        if (submit && pendingText.isNotBlank()) {
+            lastPartialText = ""
+            input.setText("")
+            process(pendingText)
+        }
+    }
+
+    private fun fallbackVoicePopup() {
         val preferOffline = NetworkUtils.brainMode(this) == NetworkUtils.MODE_OFFLINE || !NetworkUtils.isOnline(this)
         try {
             startActivityForResult(
@@ -439,9 +837,7 @@ class MainActivity : Activity() {
                     .putExtra(RecognizerIntent.EXTRA_PROMPT, "Boliye..."),
                 REQ_VOICE
             )
-        } catch (_: Exception) {
-            log("\u26A0 Voice input nahi mila. Likhkar bhejo.")
-        }
+        } catch (_: Exception) { log("Voice input nahi mila. Likhkar bhejo.") }
     }
 
     @Deprecated("Deprecated in Java")
@@ -450,25 +846,20 @@ class MainActivity : Activity() {
         if (requestCode == REQ_VOICE) {
             if (resultCode == RESULT_OK) {
                 val t = data?.getStringArrayListExtra(RecognizerIntent.EXTRA_RESULTS)?.firstOrNull()
-                if (!t.isNullOrBlank()) process(t) else log("\u26A0 Kuch suna nahi")
-            } else if (resultCode != RESULT_CANCELED) {
-                log("\u26A0 Voice cancel ya fail hui (code $resultCode)")
+                if (!t.isNullOrBlank()) process(t)
             }
         } else if (requestCode == REQ_IMPORT_GGUF && resultCode == RESULT_OK) {
             val uri = data?.data ?: return
             modelBusy = true
-            refreshModelPanel()
+            refreshLiveDashboard()
             log("Importing local GGUF model…")
             Thread {
                 val res = ModelDownloadManager.importFromUri(this, uri)
                 runOnUiThread {
                     modelBusy = false
-                    res.onSuccess { f ->
-                        log("\u2705 Model import ho gaya (${ModelDownloadManager.modelSizeLabel(f)}). Ab 'Load Local AI' dabao.")
-                    }.onFailure { e ->
-                        log("\u26A0 Import fail: ${e.message}")
-                    }
-                    refreshModelPanel()
+                    res.onSuccess { f -> log("Model import ho gaya (${ModelDownloadManager.modelSizeLabel(f)}). Ab 'Load Local AI' dabao.") }
+                        .onFailure { e -> log("Import fail: ${e.message}") }
+                    refreshLiveDashboard()
                 }
             }.start()
         }
@@ -478,26 +869,25 @@ class MainActivity : Activity() {
         try {
             val i = Intent(this, JarvisService::class.java).setAction(action)
             if (Build.VERSION.SDK_INT >= 26) startForegroundService(i) else startService(i)
-        } catch (e: Exception) {
-            log("\u26A0 Service start fail: ${e.message}")
-        }
+        } catch (e: Exception) { log("Service start fail: ${e.message}") }
     }
 
     private fun updateOrbState(s: Int) {
         orb.mode = s
         orbLabel.text = when (s) {
-            1 -> "Sun raha hoon…"
+            1 -> "Sun raha hoon… (tap orb to stop)"
             2 -> "Soch raha hoon…"
-            3 -> "Bol raha hoon…"
-            else -> "Ready"
+            3 -> "Bol raha hoon… (tap orb to interrupt)"
+            else -> "Ready • tap orb to speak"
         }
     }
 
     private fun openVoice() {
+        stopInlineMic(submit = false)
         save()
         if (checkSelfPermission(Manifest.permission.RECORD_AUDIO) != PackageManager.PERMISSION_GRANTED) {
             requestPermissions(arrayOf(Manifest.permission.RECORD_AUDIO), 1)
-            log("\u26A0 Mic permission do, phir dobara dabao")
+            log("Mic permission do, phir voice mode dabao.")
             return
         }
         voiceUp = true
@@ -506,6 +896,8 @@ class MainActivity : Activity() {
         updateOrbState(1)
         window.addFlags(WindowManager.LayoutParams.FLAG_KEEP_SCREEN_ON)
         JarvisService.state = { s -> runOnUiThread { updateOrbState(s) } }
+        JarvisService.rms = { v -> orb.setRms(v) }
+        JarvisService.partial = { txt -> runOnUiThread { if (voiceUp && txt.isNotBlank()) cap.text = txt.take(180) } }
         startSvc("VOICE_ON")
     }
 
@@ -514,43 +906,82 @@ class MainActivity : Activity() {
         vo.visibility = View.GONE
         window.clearFlags(WindowManager.LayoutParams.FLAG_KEEP_SCREEN_ON)
         JarvisService.state = null
+        JarvisService.rms = null
+        JarvisService.partial = null
         startSvc("VOICE_OFF")
     }
 
     @Deprecated("Deprecated in Java")
     override fun onBackPressed() {
-        if (voiceUp) closeVoice()
-        else if (settings.visibility == View.VISIBLE) {
-            settings.visibility = View.GONE
-            msgScroll.visibility = View.VISIBLE
-        } else super.onBackPressed()
+        when {
+            voiceUp -> closeVoice()
+            settings.visibility == View.VISIBLE -> showChat()
+            inlineListening -> stopInlineMic(submit = false)
+            else -> @Suppress("DEPRECATION") super.onBackPressed()
+        }
     }
 
     private fun clearChat() {
         ChatStore.clear(this)
         while (hist.length() > 0) hist.remove(0)
         msgBox.removeAllViews()
-        bubble("a", "Chat saaf ho gayi. Sarvesh V2.9 offline aur ready hai!")
+        addWelcomeHero()
     }
 
-    private fun sectionCard(parent: LinearLayout, title: String): LinearLayout {
+    private fun studioCard(parent: LinearLayout, iconRes: Int, title: String, subtitle: String = ""): LinearLayout {
         val card = LinearLayout(this).apply {
             orientation = LinearLayout.VERTICAL
-            background = rounded(cardc, 18, borderc, 1)
+            background = UiTheme.round(this@MainActivity, UiTheme.CARD, 20, UiTheme.BORDER, 1)
             setPadding(dp(16), dp(14), dp(16), dp(14))
         }
-        val lp = LinearLayout.LayoutParams(-1, -2).apply { topMargin = dp(12) }
-        parent.addView(card, lp)
-        TextView(this).apply {
-            text = title
-            textSize = 15f
-            setTextColor(red)
-            typeface = Typeface.DEFAULT_BOLD
-            setPadding(0, 0, 0, dp(4))
-            card.addView(this)
+        parent.addView(card, LinearLayout.LayoutParams(-1, -2).apply { topMargin = dp(12) })
+        val head = LinearLayout(this).apply { orientation = LinearLayout.HORIZONTAL; gravity = Gravity.CENTER_VERTICAL }
+        val badge = FrameLayout(this).apply {
+            background = UiTheme.round(this@MainActivity, UiTheme.SOFT_RED, 12)
+            addView(UiTheme.iconView(this@MainActivity, iconRes, UiTheme.RED, 18), FrameLayout.LayoutParams(dp(18), dp(18), Gravity.CENTER))
         }
+        head.addView(badge, LinearLayout.LayoutParams(dp(34), dp(34)))
+        val tc = LinearLayout(this).apply { orientation = LinearLayout.VERTICAL }
+        TextView(this).apply {
+            text = title; textSize = 14.5f; setTextColor(UiTheme.INK); typeface = Typeface.DEFAULT_BOLD
+            tc.addView(this)
+        }
+        if (subtitle.isNotBlank()) {
+            TextView(this).apply {
+                text = subtitle; textSize = 11f; setTextColor(UiTheme.MUTED)
+                tc.addView(this)
+            }
+        }
+        head.addView(tc, LinearLayout.LayoutParams(0, -2, 1f).apply { leftMargin = dp(10) })
+        card.addView(head, LinearLayout.LayoutParams(-1, -2).apply { bottomMargin = dp(8) })
         return card
     }
+
+    private fun actionBtn(label: String, bg: Int = UiTheme.SOFT_RED, tc: Int = UiTheme.INK, onClick: () -> Unit): Button =
+        Button(this).apply {
+            text = label
+            isAllCaps = false
+            textSize = 12.5f
+            setTextColor(tc)
+            background = if (bg == UiTheme.RED) UiTheme.gradientRound(this@MainActivity, UiTheme.RED_LIGHT, UiTheme.RED, 13)
+            else UiTheme.round(this@MainActivity, bg, 13)
+            setPadding(dp(10), 0, dp(10), 0)
+            setOnClickListener { onClick() }
+        }
+
+    private fun twoCol(parent: LinearLayout, left: View, right: View) {
+        val row = LinearLayout(this).apply { orientation = LinearLayout.HORIZONTAL }
+        row.addView(left, LinearLayout.LayoutParams(0, dp(42), 1f).apply { rightMargin = dp(4) })
+        row.addView(right, LinearLayout.LayoutParams(0, dp(42), 1f).apply { leftMargin = dp(4) })
+        parent.addView(row, LinearLayout.LayoutParams(-1, -2).apply { topMargin = dp(8) })
+    }
+
+    private fun iconCircleBtn(iconRes: Int, bg: Int, tint: Int, sizeDp: Int = 42, onClick: () -> Unit): FrameLayout =
+        FrameLayout(this).apply {
+            background = UiTheme.round(this@MainActivity, bg, sizeDp / 2)
+            addView(UiTheme.iconView(this@MainActivity, iconRes, tint, 19), FrameLayout.LayoutParams(dp(19), dp(19), Gravity.CENTER))
+            setOnClickListener { onClick() }
+        }
 
     override fun onCreate(b: Bundle?) {
         super.onCreate(b)
@@ -559,425 +990,607 @@ class MainActivity : Activity() {
             isAppearanceLightNavigationBars = true
         }
         @Suppress("DEPRECATION")
-        window.statusBarColor = bgc
+        window.statusBarColor = UiTheme.BG
         @Suppress("DEPRECATION")
-        window.navigationBarColor = bgc
+        window.navigationBarColor = UiTheme.BG
 
-        val root = LinearLayout(this).apply {
-            orientation = LinearLayout.VERTICAL
-            setBackgroundColor(bgc)
-        }
+        val root = LinearLayout(this).apply { orientation = LinearLayout.VERTICAL; setBackgroundColor(UiTheme.BG) }
 
-        // Top bar
-        val top = LinearLayout(this).apply {
+        // Main Chat Header
+        headerBar = LinearLayout(this).apply {
             orientation = LinearLayout.HORIZONTAL
             gravity = Gravity.CENTER_VERTICAL
-            setBackgroundColor(cardc)
-            setPadding(dp(16), dp(12), dp(10), dp(10))
+            setBackgroundColor(UiTheme.CARD)
+            setPadding(dp(14), dp(10), dp(10), dp(10))
         }
+        headerBar.addView(BrandMarkView(this), LinearLayout.LayoutParams(dp(34), dp(34)))
         val titleCol = LinearLayout(this).apply { orientation = LinearLayout.VERTICAL }
         TextView(this).apply {
-            text = "SARVESH"
-            textSize = 19f
-            setTextColor(red)
-            typeface = Typeface.DEFAULT_BOLD
+            text = "SARVESH"; textSize = 17f; setTextColor(UiTheme.RED); typeface = Typeface.DEFAULT_BOLD
             titleCol.addView(this)
         }
         TextView(this).apply {
-            text = "V2.9 • OFFLINE FIRST"
-            textSize = 10f
-            setTextColor(mutedInk)
+            text = "V2.9 • STUDIO OFFLINE"; textSize = 9f; setTextColor(UiTheme.MUTED)
             titleCol.addView(this)
         }
-        top.addView(titleCol, LinearLayout.LayoutParams(0, -2, 1f))
-
+        headerBar.addView(titleCol, LinearLayout.LayoutParams(0, -2, 1f).apply { leftMargin = dp(10) })
         statusPill = TextView(this).apply {
-            textSize = 10f
-            typeface = Typeface.DEFAULT_BOLD
-            setPadding(dp(10), dp(4), dp(10), dp(4))
+            textSize = 9.5f; typeface = Typeface.DEFAULT_BOLD; setPadding(dp(10), dp(4), dp(10), dp(4))
+            setOnClickListener { showSettings() }
         }
-        top.addView(statusPill)
-
-        val clearBtn = TextView(this).apply {
-            text = "\uD83D\uDDD1"
-            textSize = 18f
-            setPadding(dp(12), dp(4), dp(6), dp(4))
-            setOnClickListener {
-                AlertDialog.Builder(this@MainActivity)
+        headerBar.addView(statusPill)
+        headerBar.addView(
+            iconCircleBtn(R.drawable.ic_trash, UiTheme.BG, UiTheme.MUTED, 36) {
+                AlertDialog.Builder(this)
                     .setTitle("Chat saaf karein?")
                     .setPositiveButton("Haan") { _, _ -> clearChat() }
-                    .setNegativeButton("Nahi", null)
-                    .show()
-            }
-        }
-        top.addView(clearBtn)
+                    .setNegativeButton("Nahi", null).show()
+            },
+            LinearLayout.LayoutParams(dp(36), dp(36)).apply { leftMargin = dp(6) }
+        )
+        headerBar.addView(
+            iconCircleBtn(R.drawable.ic_settings, UiTheme.SOFT_RED, UiTheme.RED, 36) { showSettings() },
+            LinearLayout.LayoutParams(dp(36), dp(36)).apply { leftMargin = dp(6) }
+        )
+        root.addView(headerBar, LinearLayout.LayoutParams(-1, -2))
 
-        val gear = TextView(this).apply {
-            text = "\u2699"
-            textSize = 23f
-            setTextColor(red)
-            setPadding(dp(8), dp(2), dp(10), dp(2))
+        // Dedicated Settings Control Center Header
+        settingsHeader = LinearLayout(this).apply {
+            orientation = LinearLayout.HORIZONTAL
+            gravity = Gravity.CENTER_VERTICAL
+            setBackgroundColor(UiTheme.CARD)
+            setPadding(dp(12), dp(10), dp(14), dp(10))
+            visibility = View.GONE
         }
-        top.addView(gear)
-        root.addView(top, LinearLayout.LayoutParams(-1, -2))
+        settingsHeader.addView(
+            iconCircleBtn(R.drawable.ic_back, UiTheme.SOFT_RED, UiTheme.RED, 36) { showChat() },
+            LinearLayout.LayoutParams(dp(36), dp(36))
+        )
+        val scCol = LinearLayout(this).apply { orientation = LinearLayout.VERTICAL }
+        TextView(this).apply {
+            text = "Control Center"; textSize = 17f; setTextColor(UiTheme.INK); typeface = Typeface.DEFAULT_BOLD
+            scCol.addView(this)
+        }
+        TextView(this).apply {
+            text = "Sarvesh v2.9.1 • Offline, Mic, Away & AI"; textSize = 10f; setTextColor(UiTheme.MUTED)
+            scCol.addView(this)
+        }
+        settingsHeader.addView(scCol, LinearLayout.LayoutParams(0, -2, 1f).apply { leftMargin = dp(10) })
+        root.addView(settingsHeader, LinearLayout.LayoutParams(-1, -2))
 
-        // Subtle divider
-        root.addView(View(this).apply { setBackgroundColor(borderc) }, LinearLayout.LayoutParams(-1, dp(1)))
+        root.addView(View(this).apply { setBackgroundColor(UiTheme.BORDER) }, LinearLayout.LayoutParams(-1, dp(1)))
+
+        // Live Away Mode Banner
+        awayBanner = LinearLayout(this).apply {
+            orientation = LinearLayout.HORIZONTAL
+            gravity = Gravity.CENTER_VERTICAL
+            setBackgroundColor(UiTheme.AMBER_BG)
+            setPadding(dp(14), dp(6), dp(10), dp(6))
+            visibility = View.GONE
+        }
+        TextView(this).apply {
+            text = "Away Mode ON — Calls & Auto-DM active"
+            textSize = 11.5f; setTextColor(UiTheme.AMBER); typeface = Typeface.DEFAULT_BOLD
+            awayBanner.addView(this, LinearLayout.LayoutParams(0, -2, 1f))
+        }
+        awayBanner.addView(TextView(this).apply {
+            text = "OFF"; textSize = 10.5f; setTextColor(UiTheme.WHITE); typeface = Typeface.DEFAULT_BOLD
+            background = UiTheme.round(this@MainActivity, UiTheme.AMBER, 10)
+            setPadding(dp(10), dp(3), dp(10), dp(3))
+            setOnClickListener { process("away mode off") }
+        })
+        root.addView(awayBanner, LinearLayout.LayoutParams(-1, -2))
+
+        // Live AI Watchdog Banner
+        watchBanner = LinearLayout(this).apply {
+            orientation = LinearLayout.HORIZONTAL
+            gravity = Gravity.CENTER_VERTICAL
+            setBackgroundColor(UiTheme.SOFT_RED)
+            setPadding(dp(14), dp(6), dp(10), dp(6))
+            visibility = View.GONE
+        }
+        watchBannerTv = TextView(this).apply {
+            textSize = 11.5f; setTextColor(UiTheme.RED); typeface = Typeface.DEFAULT_BOLD
+            watchBanner.addView(this, LinearLayout.LayoutParams(0, -2, 1f))
+        }
+        watchBanner.addView(TextView(this).apply {
+            text = "STOP"; textSize = 10.5f; setTextColor(UiTheme.WHITE); typeface = Typeface.DEFAULT_BOLD
+            background = UiTheme.round(this@MainActivity, UiTheme.RED, 10)
+            setPadding(dp(10), dp(3), dp(10), dp(3))
+            setOnClickListener { AppWatch.stop(); refreshStatusPill() }
+        })
+        root.addView(watchBanner, LinearLayout.LayoutParams(-1, -2))
 
         // Chat area
-        msgBox = LinearLayout(this).apply { orientation = LinearLayout.VERTICAL; setPadding(0, dp(8), 0, dp(14)) }
+        msgBox = LinearLayout(this).apply { orientation = LinearLayout.VERTICAL; setPadding(0, dp(8), 0, dp(12)) }
         msgScroll = ScrollView(this).apply { addView(msgBox) }
         root.addView(msgScroll, LinearLayout.LayoutParams(-1, 0, 1f))
 
-        // Settings screen
+        // Settings Control Center body
         val sp = LinearLayout(this).apply { orientation = LinearLayout.VERTICAL; setPadding(dp(14), dp(4), dp(14), dp(28)) }
         settings = ScrollView(this).apply { addView(sp); visibility = View.GONE }
         root.addView(settings, LinearLayout.LayoutParams(-1, 0, 1f))
 
-        fun cardLabel(card: LinearLayout, t: String, color: Int = ink, size: Float = 13f) = TextView(this).apply {
-            text = t; textSize = size; setTextColor(color); setPadding(0, dp(8), 0, dp(2)); card.addView(this)
-        }
-        fun cardField(card: LinearLayout, h: String, v: String) = EditText(this).apply {
-            hint = h; setText(v); setTextColor(ink); setHintTextColor(mutedInk)
-            background = rounded(bgc, 12, borderc, 1); setPadding(dp(12), dp(10), dp(12), dp(10))
-            card.addView(this, LinearLayout.LayoutParams(-1, -2).apply { topMargin = dp(4) })
-        }
-        fun cardBtn(card: LinearLayout, t: String, bg: Int = softRed, tc: Int = ink, f: () -> Unit) = Button(this).apply {
-            text = t; isAllCaps = false; setTextColor(tc); background = rounded(bg, 14)
-            setOnClickListener { f() }
-            val lp = LinearLayout.LayoutParams(-1, -2).apply { topMargin = dp(8) }
-            card.addView(this, lp)
-        }
-        fun cardSpinner(card: LinearLayout, items: List<String>, sel: Int, onPick: (Int) -> Unit) = Spinner(this).apply {
-            adapter = ArrayAdapter(this@MainActivity, android.R.layout.simple_spinner_item, items)
-                .also { it.setDropDownViewResource(android.R.layout.simple_spinner_dropdown_item) }
-            setSelection(sel.coerceIn(0, (items.size - 1).coerceAtLeast(0)))
-            onItemSelectedListener = object : AdapterView.OnItemSelectedListener {
-                override fun onItemSelected(a: AdapterView<*>?, v: View?, pos: Int, id: Long) { onPick(pos) }
-                override fun onNothingSelected(a: AdapterView<*>?) {}
-            }
-            card.addView(this)
-        }
-
         tts = TextToSpeech(this) { st ->
-            if (st == TextToSpeech.SUCCESS) runOnUiThread { applyTts() }
-            else runOnUiThread { log("\u26A0 Voice engine nahi mila, sirf likha jawab aayega") }
+            if (st == TextToSpeech.SUCCESS) runOnUiThread { applyTts(force = true) }
+            else runOnUiThread { log("Voice engine nahi mila, sirf likha jawab aayega.") }
         }
 
-        // Card 1: Brain Mode
-        val cBrain = sectionCard(sp, "1. Brain Mode (Offline-First)")
-        cardLabel(cBrain, "Offline Only mein koi bhi API call nahi hoti (airplane mode ready).", mutedInk, 12f)
-        cardSpinner(
-            cBrain,
-            listOf("Auto (Offline-first + Gemini if key)", "Offline Only (No internet / No key)", "Online Priority (Gemini + Fallback)"),
-            modes.indexOf(NetworkUtils.brainMode(this)).coerceAtLeast(0)
-        ) { pos ->
-            p.edit().putString("brain_mode", modes[pos]).apply()
+        // === HERO TELEMETRY CARD ===
+        val heroCard = LinearLayout(this).apply {
+            orientation = LinearLayout.VERTICAL
+            background = UiTheme.gradientRound(this@MainActivity, UiTheme.RED_LIGHT, UiTheme.RED_DARK, 22)
+            setPadding(dp(16), dp(16), dp(16), dp(16))
+        }
+        TextView(this).apply {
+            text = "Device & AI Telemetry"; textSize = 15f; setTextColor(UiTheme.WHITE); typeface = Typeface.DEFAULT_BOLD
+            heroCard.addView(this)
+        }
+        heroTelemetryTv = TextView(this).apply {
+            text = "Loading status…"; textSize = 11.5f; setTextColor(0xFFFFDFE6.toInt())
+            heroCard.addView(this, LinearLayout.LayoutParams(-1, -2).apply { topMargin = dp(4) })
+        }
+        TextView(this).apply {
+            text = "RAM used"; textSize = 10f; setTextColor(0xFFFFDFE6.toInt())
+            heroCard.addView(this, LinearLayout.LayoutParams(-1, -2).apply { topMargin = dp(10) })
+        }
+        ramBar = ProgressBar(this, null, android.R.attr.progressBarStyleHorizontal).apply { max = 100 }
+        heroCard.addView(ramBar, LinearLayout.LayoutParams(-1, dp(7)).apply { topMargin = dp(3) })
+        TextView(this).apply {
+            text = "Storage used"; textSize = 10f; setTextColor(0xFFFFDFE6.toInt())
+            heroCard.addView(this, LinearLayout.LayoutParams(-1, -2).apply { topMargin = dp(8) })
+        }
+        storageBar = ProgressBar(this, null, android.R.attr.progressBarStyleHorizontal).apply { max = 100 }
+        heroCard.addView(storageBar, LinearLayout.LayoutParams(-1, dp(7)).apply { topMargin = dp(3) })
+        sp.addView(heroCard, LinearLayout.LayoutParams(-1, -2).apply { topMargin = dp(10) })
+
+        // === 1. BRAIN MODE ===
+        val cBrain = studioCard(sp, R.drawable.ic_bolt, "Brain Mode", "Offline Only = zero network calls")
+        cBrain.addView(
+            UiTheme.segmentedPills(
+                this,
+                listOf("Auto", "Offline", "Online"),
+                modes.indexOf(NetworkUtils.brainMode(this)).coerceAtLeast(0)
+            ) { pos ->
+                p.edit().putString("brain_mode", modes[pos]).apply()
+                refreshLiveDashboard()
+            }
+        )
+        deviceHealthTv = TextView(this).apply {
+            textSize = 11.5f; setTextColor(UiTheme.MUTED)
+            cBrain.addView(this, LinearLayout.LayoutParams(-1, -2).apply { topMargin = dp(8) })
+        }
+
+        // === 2. MESSAGING & AUTO-SEND ===
+        val cMsg = studioCard(sp, R.drawable.ic_chat, "Smart Messaging & Auto-Send", "Direct deep-link + fast WhatsApp polling")
+        waAccBadgeTv = TextView(this).apply {
+            textSize = 10.5f; typeface = Typeface.DEFAULT_BOLD; setPadding(dp(8), dp(3), dp(8), dp(3))
+            cMsg.addView(this, LinearLayout.LayoutParams(-2, -2).apply { bottomMargin = dp(8) })
+        }
+        val curCh = p.getString("default_msg_channel", "whatsapp") ?: "whatsapp"
+        cMsg.addView(UiTheme.segmentedPills(this, listOf("Default: WhatsApp", "Default: SMS"), if (curCh == "sms") 1 else 0) { pos ->
+            p.edit().putString("default_msg_channel", if (pos == 1) "sms" else "whatsapp").apply()
+        })
+        cMsg.addView(UiTheme.switchRow(this, "WhatsApp Auto-Send", "Send button khud dabaye (Accessibility zaroori)", p.getBoolean("wa_autosend", true)) {
+            p.edit().putBoolean("wa_autosend", it).apply()
+        }.first)
+        cMsg.addView(UiTheme.switchRow(this, "Direct Send (exact match)", "Naam exact mile to bina confirmation bheje (optional)", p.getBoolean("direct_send", false)) {
+            p.edit().putBoolean("direct_send", it).apply()
+        }.first)
+        cMsg.addView(actionBtn("Accessibility Settings kholo (Auto-Send ke liye)") {
+            startActivity(Intent(Settings.ACTION_ACCESSIBILITY_SETTINGS))
+        }, LinearLayout.LayoutParams(-1, dp(40)).apply { topMargin = dp(8) })
+
+        // === 3. AWAY MODE & AUTO-DM ===
+        val cAway = studioCard(sp, R.drawable.ic_shield, "Away Mode & Auto-DM", "Calls & WhatsApp/Instagram/SMS/Telegram reply")
+        autoDmBadgeTv = TextView(this).apply {
+            textSize = 10.5f; typeface = Typeface.DEFAULT_BOLD; setPadding(dp(8), dp(3), dp(8), dp(3))
+            cAway.addView(this, LinearLayout.LayoutParams(-2, -2).apply { bottomMargin = dp(6) })
+        }
+        val (awayRow, awSw) = UiTheme.switchRow(this, "Away Mode (Calls + Messages)", "Bahar jaane par SMS/speaker + Auto-DM ON", p.getBoolean("away_mode", false)) {
+            p.edit().putBoolean("away_mode", it).putBoolean("auto_dm_on", it).apply()
             refreshStatusPill()
         }
-        deviceHealthTv = cardLabel(cBrain, "Checking device RAM & storage…", mutedInk, 12f)
+        awaySw = awSw; cAway.addView(awayRow)
+        val (dmRow, dmSw) = UiTheme.switchRow(this, "Auto-DM Reply", "Incoming message notification ka direct reply (10m cooldown)", p.getBoolean("auto_dm_on", false)) {
+            p.edit().putBoolean("auto_dm_on", it).apply()
+        }
+        autoDmSw = dmSw; cAway.addView(dmRow)
+        twoCol(cAway,
+            UiTheme.switchRow(this, "WhatsApp", "DM reply", p.getBoolean("dm_wa", true)) { p.edit().putBoolean("dm_wa", it).apply() }.first,
+            UiTheme.switchRow(this, "Instagram", "DM reply", p.getBoolean("dm_ig", true)) { p.edit().putBoolean("dm_ig", it).apply() }.first
+        )
+        twoCol(cAway,
+            UiTheme.switchRow(this, "SMS", "Direct reply", p.getBoolean("dm_sms", true)) { p.edit().putBoolean("dm_sms", it).apply() }.first,
+            UiTheme.switchRow(this, "Telegram", "DM reply", p.getBoolean("dm_tg", true)) { p.edit().putBoolean("dm_tg", it).apply() }.first
+        )
+        TextView(this).apply {
+            text = "Away / Missed call message:"
+            textSize = 11.5f; setTextColor(UiTheme.MUTED)
+            cAway.addView(this, LinearLayout.LayoutParams(-1, -2).apply { topMargin = dp(8) })
+        }
+        msg = EditText(this).apply {
+            hint = "Namaste, main abhi busy hoon…"
+            setText(p.getString("msg", "") ?: "")
+            setTextColor(UiTheme.INK); setHintTextColor(UiTheme.MUTED)
+            background = UiTheme.round(this@MainActivity, UiTheme.BG, 12, UiTheme.BORDER, 1)
+            setPadding(dp(12), dp(9), dp(12), dp(9))
+            cAway.addView(this, LinearLayout.LayoutParams(-1, -2).apply { topMargin = dp(4) })
+        }
+        TextView(this).apply {
+            text = "Note: Non-root Android call audio stream mein TTS inject block karta hai; Away SMS + Auto-DM sabse reliable tareeka hai."
+            textSize = 10.5f; setTextColor(UiTheme.MUTED)
+            cAway.addView(this, LinearLayout.LayoutParams(-1, -2).apply { topMargin = dp(6) })
+        }
+        twoCol(cAway,
+            actionBtn("Notification Access ON", UiTheme.RED, UiTheme.WHITE) {
+                startActivity(Intent(Settings.ACTION_NOTIFICATION_LISTENER_SETTINGS))
+            },
+            actionBtn("Auto-Reply Log") {
+                showChat()
+                val (s, d) = SarveshNotificationListener.formatLog(this, effLang())
+                bubble("a", s, badge = "AUTO-DM")
+                if (d.isNotBlank()) bubble("a", d, selectable = true, badge = "LOG")
+            }
+        )
 
-        // Card 2: Offline AI Model (Qwen2.5-1.5B GGUF)
-        val cModel = sectionCard(sp, "2. Offline AI Model (Qwen2.5 1.5B Q4_K_M)")
-        modelStatusTv = cardLabel(cModel, "Checking model…", ink, 12.5f)
+        // === 4. BATTERY CHARGE ALERT ===
+        val cBat = studioCard(sp, R.drawable.ic_battery, "Battery Charge Alert", "Bolkar aur notification se bataye")
+        cBat.addView(UiTheme.switchRow(this, "Charge Complete Voice Alert", "Set % par bolkar batayega (service ON rakhein)", p.getBoolean("charge_alert_on", true)) {
+            p.edit().putBoolean("charge_alert_on", it).apply()
+        }.first)
+        val curPct = p.getInt("charge_alert_pct", 80)
+        cBat.addView(UiTheme.segmentedPills(this, chargePcts.map { "$it%" }, chargePcts.indexOf(curPct).let { if (it < 0) 0 else it }) { pos ->
+            p.edit().putInt("charge_alert_pct", chargePcts[pos]).apply()
+        })
+        cBat.addView(UiTheme.switchRow(this, "Low Battery Alert (20%)", "20% se kam par charger ki yaad dilaye", p.getBoolean("low_battery_alert", true)) {
+            p.edit().putBoolean("low_battery_alert", it).apply()
+        }.first)
+
+        // === 5. CLAUDE / AI APP WATCHDOG ===
+        val cWatch = studioCard(sp, R.drawable.ic_watch, "Claude & AI App Watchdog", "Prompt type + completion/error alerts")
+        watchStatusTv = TextView(this).apply {
+            text = AppWatch.summary(); textSize = 12f; setTextColor(UiTheme.MUTED)
+            cWatch.addView(this)
+        }
+        twoCol(cWatch,
+            actionBtn("Claude Handoff Test", UiTheme.RED, UiTheme.WHITE) {
+                showChat(); process("claude se calculator app banana hai")
+            },
+            actionBtn("Stop Watch") {
+                AppWatch.stop(); refreshLiveDashboard()
+            }
+        )
+
+        // === 6. JOB PROFILE & CAREER HELPER ===
+        val cJob = studioCard(sp, R.drawable.ic_note, "Job Profile & Career Helper", "Offline resume, cover letter, HR DM & interview prep")
+        val prof = JobHelper.getProfile(this)
+        fun jf(h: String, k: String) = EditText(this).apply {
+            hint = h; setText(prof.optString(k)); setTextColor(UiTheme.INK); setHintTextColor(UiTheme.MUTED)
+            textSize = 13f
+            background = UiTheme.round(this@MainActivity, UiTheme.BG, 10, UiTheme.BORDER, 1)
+            setPadding(dp(10), dp(7), dp(10), dp(7))
+            cJob.addView(this, LinearLayout.LayoutParams(-1, -2).apply { topMargin = dp(5) })
+        }
+        val jName = jf("Full Name", "name")
+        val jRole = jf("Target Role (e.g. Android Developer)", "role")
+        val jSkills = jf("Skills (e.g. Kotlin, Python, Git)", "skills")
+        val jExp = jf("Experience (e.g. Fresher / 1 year)", "exp")
+        val jCity = jf("City", "city")
+        val jPhone = jf("Phone", "phone")
+        val jEmail = jf("Email", "email")
+        cJob.addView(actionBtn("Save Job Profile", UiTheme.EMERALD, UiTheme.WHITE) {
+            JobHelper.saveProfile(this, jName.text.toString(), jRole.text.toString(), jSkills.text.toString(), jExp.text.toString(), jCity.text.toString(), jPhone.text.toString(), jEmail.text.toString())
+            Toast.makeText(this, "Job profile saved offline!", Toast.LENGTH_SHORT).show()
+        }, LinearLayout.LayoutParams(-1, dp(40)).apply { topMargin = dp(8) })
+        twoCol(cJob,
+            actionBtn("Resume Banao") { showChat(); process("resume banao") },
+            actionBtn("Cover Letter") { showChat(); process("cover letter banao") }
+        )
+        twoCol(cJob,
+            actionBtn("HR Cold Message") { showChat(); process("hr message") },
+            actionBtn("Interview Prep") { showChat(); process("interview prep") }
+        )
+
+        // === 7. OFFLINE AI MODEL (Qwen2.5 1.5B) ===
+        val cModel = studioCard(sp, R.drawable.ic_cpu, "Offline AI Model (Qwen2.5 1.5B)", "6 GB RAM / 128 GB profile • GGUF local")
+        modelStatusTv = TextView(this).apply { textSize = 12f; setTextColor(UiTheme.INK); cModel.addView(this) }
         dlProgress = ProgressBar(this, null, android.R.attr.progressBarStyleHorizontal).apply {
-            max = 100
-            visibility = View.GONE
+            max = 100; visibility = View.GONE
             cModel.addView(this, LinearLayout.LayoutParams(-1, dp(8)).apply { topMargin = dp(6) })
         }
-        wifiOnlyCb = CheckBox(this).apply {
-            text = "Download sirf Wi-Fi par karein (~1.12 GB)"
-            setTextColor(ink)
-            isChecked = p.getBoolean("wifi_only_dl", true)
-            cModel.addView(this)
+        val (wfRow, wfSw) = UiTheme.switchRow(this, "Download sirf Wi-Fi par", "Model size ~1.12 GB (Apache-2.0)", p.getBoolean("wifi_only_dl", true)) {
+            p.edit().putBoolean("wifi_only_dl", it).apply()
         }
-        cardLabel(cModel, "Context size (6 GB RAM ke liye 1024 ya 1536 best hai)", mutedInk, 12f)
-        cardSpinner(
-            cModel,
-            listOf("1024 (Low RAM)", "1536 (Balanced)", "2048 (Max)"),
-            ctxSizes.indexOf(selectedCtx()).let { if (it < 0) 1 else it }
-        ) { pos -> p.edit().putInt("local_ctx", ctxSizes[pos]).apply() }
-
-        cardBtn(cModel, "Download Model (Qwen2.5 1.5B)", red, white) {
-            save()
-            val res = ModelDownloadManager.startDownload(this, wifiOnlyCb.isChecked)
-            res.onSuccess {
-                log("Model download shuru ho gayi (~1.12 GB). Progress Settings mein dikhegi.")
-                startDownloadPolling()
-            }.onFailure { e ->
-                log("\u26A0 ${e.message}")
-            }
-            refreshModelPanel()
-        }
-        cardBtn(cModel, "Cancel Download") {
-            ModelDownloadManager.cancelDownload(this)
-            stopDownloadPolling()
-            refreshModelPanel()
-            log("Download cancel kar di gayi.")
-        }
-        cardBtn(cModel, "Import Local .gguf File (No internet needed)") {
-            val intent = Intent(Intent.ACTION_OPEN_DOCUMENT).apply {
-                addCategory(Intent.CATEGORY_OPENABLE)
-                type = "*/*"
-            }
-            try { startActivityForResult(intent, REQ_IMPORT_GGUF) }
-            catch (_: Exception) { log("\u26A0 File picker nahi khula") }
-        }
-        cardBtn(cModel, "Load Local AI", emerald, white) {
-            val block = ModelDownloadManager.canLoadSafely(this)
-            if (block != null) { log("\u26A0 $block"); refreshModelPanel(); return@cardBtn }
-            val file = ModelDownloadManager.existingValidModel(this)
-            if (file == null) { log("\u26A0 Valid GGUF model nahi mila. Pehle download ya import karo."); return@cardBtn }
-            if (LlamaCppEngine.isReady()) { log("Local AI pehle se loaded hai."); return@cardBtn }
-            modelBusy = true
-            refreshModelPanel()
-            val ctx = selectedCtx()
-            log("Loading Qwen2.5 model ($ctx ctx)… thoda waqt lag sakta hai.")
-            Thread {
+        wifiOnlySw = wfSw; cModel.addView(wfRow)
+        cModel.addView(UiTheme.segmentedPills(this, ctxSizes.map { "$it ctx" }, ctxSizes.indexOf(selectedCtx()).let { if (it < 0) 1 else it }) { pos ->
+            p.edit().putInt("local_ctx", ctxSizes[pos]).apply()
+        })
+        twoCol(cModel,
+            actionBtn("Download", UiTheme.RED, UiTheme.WHITE) {
+                save()
+                ModelDownloadManager.startDownload(this, wifiOnlySw.isChecked)
+                    .onSuccess { log("Model download shuru ho gayi (~1.12 GB)."); startDownloadPolling() }
+                    .onFailure { e -> log(e.message ?: "Download error") }
+                refreshLiveDashboard()
+            },
+            actionBtn("Import .gguf") {
                 try {
-                    val eng = LlamaCppEngine()
-                    kotlinx.coroutines.runBlocking { eng.load(file, ctx) }
-                    LlamaCppEngine.shared = eng
-                    runOnUiThread { log("\u2705 Local AI loaded! Ab airplane mode mein bhi full chat chalegi.") }
-                } catch (e: Exception) {
-                    runOnUiThread { log("\u26A0 Model load fail: ${e.message}") }
-                } finally {
-                    runOnUiThread { modelBusy = false; refreshModelPanel() }
-                }
-            }.start()
-        }
-        cardBtn(cModel, "Unload Local AI (RAM free karo)") {
-            LlamaCppEngine.unloadShared()
-            refreshModelPanel()
-            log("Local AI unload ho gaya, RAM free hai.")
-        }
-        cardBtn(cModel, "Delete Model File") {
-            AlertDialog.Builder(this)
-                .setTitle("GGUF model delete karein?")
-                .setMessage("Isse storage khali ho jayegi (~1.12 GB).")
-                .setPositiveButton("Delete") { _, _ ->
-                    ModelDownloadManager.deleteModel(this)
-                    stopDownloadPolling()
-                    refreshModelPanel()
-                    log("Model file delete ho gayi.")
-                }
-                .setNegativeButton("Cancel", null).show()
-        }
+                    startActivityForResult(Intent(Intent.ACTION_OPEN_DOCUMENT).apply {
+                        addCategory(Intent.CATEGORY_OPENABLE); type = "*/*"
+                    }, REQ_IMPORT_GGUF)
+                } catch (_: Exception) { log("File picker nahi khula") }
+            }
+        )
+        twoCol(cModel,
+            actionBtn("Load Local AI", UiTheme.EMERALD, UiTheme.WHITE) {
+                val block = ModelDownloadManager.canLoadSafely(this)
+                if (block != null) { log(block); refreshLiveDashboard(); return@actionBtn }
+                val file = ModelDownloadManager.existingValidModel(this)
+                if (file == null) { log("Valid GGUF model nahi mila."); return@actionBtn }
+                if (LlamaCppEngine.isReady()) { log("Local AI pehle se loaded hai."); return@actionBtn }
+                modelBusy = true; refreshLiveDashboard()
+                val ctx = selectedCtx()
+                Thread {
+                    try {
+                        val eng = LlamaCppEngine()
+                        kotlinx.coroutines.runBlocking { eng.load(file, ctx) }
+                        LlamaCppEngine.shared = eng
+                        runOnUiThread { log("Local AI loaded! Airplane mode ready.") }
+                    } catch (e: Exception) {
+                        runOnUiThread { log("Load fail: ${e.message}") }
+                    } finally {
+                        runOnUiThread { modelBusy = false; refreshLiveDashboard() }
+                    }
+                }.start()
+            },
+            actionBtn("Unload AI") { LlamaCppEngine.unloadShared(); refreshLiveDashboard(); log("Local AI unload ho gaya.") }
+        )
+        twoCol(cModel,
+            actionBtn("Cancel Download") { ModelDownloadManager.cancelDownload(this); stopDownloadPolling(); refreshLiveDashboard() },
+            actionBtn("Delete Model") {
+                AlertDialog.Builder(this).setTitle("Model delete karein?")
+                    .setPositiveButton("Delete") { _, _ -> ModelDownloadManager.deleteModel(this); refreshLiveDashboard() }
+                    .setNegativeButton("Cancel", null).show()
+            }
+        )
 
-        // Card 3: Optional Gemini API Key
-        val cApi = sectionCard(sp, "3. Optional Gemini API Key")
-        cardLabel(cApi, "Zaroori nahi hai! Sirf tab bharo jab online Gemini AI use karna ho.", mutedInk, 12f)
-        key = cardField(cApi, "AIza... (optional)", p.getString("key", "") ?: "")
-        cardBtn(cApi, "Key Check", amber, white) {
+        // === 8. LANGUAGE, VOICE & SPEED ===
+        val cVoice = studioCard(sp, R.drawable.ic_volume, "Language, Awaaz & Speed", "Offline voice pack support")
+        cVoice.addView(UiTheme.segmentedPills(this, listOf("हिंदी", "Hinglish", "English"), langs.indexOf(lang()).coerceAtLeast(0)) { pos ->
+            p.edit().putString("lang", langs[pos]).apply(); applyTts(force = true)
+        })
+        val curRate = p.getFloat("rate", 1.0f)
+        val rateRow = UiTheme.segmentedPills(this, listOf("0.6x", "0.8x", "1.0x", "1.25x"), rates.indexOfFirst { it == curRate }.let { if (it < 0) 2 else it }) { pos ->
+            p.edit().putFloat("rate", rates[pos]).apply(); applyTts(force = true)
+        }
+        cVoice.addView(rateRow, LinearLayout.LayoutParams(-1, -2).apply { topMargin = dp(8) })
+        twoCol(cVoice,
+            actionBtn("Awaaz Chuno") { showChat(); pickVoice() },
+            actionBtn("Next Voice") { showChat(); nextVoice() }
+        )
+        cVoice.addView(actionBtn("Awaaz Test") { showChat(); speak(sample()) }, LinearLayout.LayoutParams(-1, dp(40)).apply { topMargin = dp(8) })
+
+        // === 9. NOTES, MEMORY & TASKS ===
+        val cMem = studioCard(sp, R.drawable.ic_note, "Notes, Tasks & Auto-DM Log")
+        memCountTv = TextView(this).apply { textSize = 12f; setTextColor(UiTheme.MUTED); cMem.addView(this) }
+        twoCol(cMem,
+            actionBtn("Notes Dekho") { showChat(); process("mere notes dikhao") },
+            actionBtn("Tasks Dekho") { showChat(); process("mere tasks dikhao") }
+        )
+        twoCol(cMem,
+            actionBtn("Clear Notes") { MemoryStore.clearNotes(this); refreshLiveDashboard() },
+            actionBtn("Clear Tasks") { Tasks.clear(this); refreshLiveDashboard() }
+        )
+
+        // === 10. PERMISSIONS HEALTH & SERVICE ===
+        val cSvc = studioCard(sp, R.drawable.ic_shield, "Permissions & Background Service", "Live health status")
+        permListBox = LinearLayout(this).apply { orientation = LinearLayout.VERTICAL; cSvc.addView(this) }
+        val (wkRow, wkS) = UiTheme.switchRow(this, "Wake Word: Hello Sarvesh", "Background mein naam bolkar jagao", p.getBoolean("wake", false)) {
+            p.edit().putBoolean("wake", it).apply()
+        }
+        wakeSw = wkS; cSvc.addView(wkRow)
+        val (alRow, alS) = UiTheme.switchRow(this, "Always Listening", "Bina wake word ke bhi command suno", p.getBoolean("always", false)) {
+            p.edit().putBoolean("always", it).apply()
+        }
+        alwaysSw = alS; cSvc.addView(alRow)
+        twoCol(cSvc,
+            actionBtn("Allow Permissions", UiTheme.RED, UiTheme.WHITE) {
+                val perms = mutableListOf(
+                    Manifest.permission.RECORD_AUDIO, Manifest.permission.CALL_PHONE,
+                    Manifest.permission.ANSWER_PHONE_CALLS, Manifest.permission.READ_CONTACTS,
+                    Manifest.permission.READ_PHONE_STATE, Manifest.permission.READ_CALL_LOG, Manifest.permission.SEND_SMS
+                )
+                if (Build.VERSION.SDK_INT >= 33) perms.add(Manifest.permission.POST_NOTIFICATIONS)
+                requestPermissions(perms.toTypedArray(), 1)
+            },
+            actionBtn("Battery Unrestricted") { startActivity(Intent(Settings.ACTION_IGNORE_BATTERY_OPTIMIZATION_SETTINGS)) }
+        )
+        twoCol(cSvc,
+            actionBtn("Overlay Allow") {
+                startActivity(Intent(Settings.ACTION_MANAGE_OVERLAY_PERMISSION, Uri.parse("package:$packageName")))
+            },
+            actionBtn("Notif Access") { startActivity(Intent(Settings.ACTION_NOTIFICATION_LISTENER_SETTINGS)) }
+        )
+        twoCol(cSvc,
+            actionBtn("START Service", UiTheme.EMERALD, UiTheme.WHITE) {
+                save(); startSvc("START"); showChat(); log("Sarvesh background service chalu hai (Voice + Battery Alert + Away Mode).")
+            },
+            actionBtn("STOP Service", UiTheme.RED, UiTheme.WHITE) {
+                stopService(Intent(this, JarvisService::class.java)); showChat(); log("Service band.")
+            }
+        )
+
+        // === 11. OPTIONAL GEMINI API KEY ===
+        val cApi = studioCard(sp, R.drawable.ic_key, "Optional Gemini API Key", "Zaroori nahi — sirf online cloud AI ke liye")
+        key = EditText(this).apply {
+            hint = "AIza... (optional)"
+            setText(p.getString("key", "") ?: "")
+            setTextColor(UiTheme.INK); setHintTextColor(UiTheme.MUTED)
+            background = UiTheme.round(this@MainActivity, UiTheme.BG, 12, UiTheme.BORDER, 1)
+            setPadding(dp(12), dp(10), dp(12), dp(10))
+            cApi.addView(this)
+        }
+        cApi.addView(actionBtn("Key Check", UiTheme.AMBER, UiTheme.WHITE) {
             save()
             val k = p.getString("key", "") ?: ""
-            settings.visibility = View.GONE; msgScroll.visibility = View.VISIBLE
-            log("Key check chal raha hai…")
+            showChat(); log("Key check chal raha hai…")
             Thread { val r = Brain.check(k); runOnUiThread { log(r) } }.start()
-        }
+        }, LinearLayout.LayoutParams(-1, dp(40)).apply { topMargin = dp(8) })
 
-        // Card 4: Language & Voice
-        val cVoice = sectionCard(sp, "4. Language, Awaaz & Speed")
-        cardLabel(cVoice, "Sarvesh kis bhasha mein bole?")
-        cardSpinner(cVoice, listOf("हिंदी (देवनागरी)", "Hinglish (Roman)", "English"), langs.indexOf(lang()).coerceAtLeast(0)) { pos ->
-            p.edit().putString("lang", langs[pos]).apply(); applyTts()
+        // Quick-Action Horizontal Chips
+        chipScroll = HorizontalScrollView(this).apply {
+            isHorizontalScrollBarEnabled = false
+            setPadding(dp(10), dp(6), dp(10), dp(4))
         }
-        cardLabel(cVoice, "Bolne ki speed")
-        val curRate = p.getFloat("rate", 1.0f)
-        cardSpinner(cVoice, listOf("Bahut dheere", "Dheere", "Normal", "Tez"), rates.indexOfFirst { it == curRate }.let { if (it < 0) 2 else it }) { pos ->
-            p.edit().putFloat("rate", rates[pos]).apply(); applyTts()
-        }
-        cardBtn(cVoice, "Awaaz chuno (offline / online list)") { settings.visibility = View.GONE; msgScroll.visibility = View.VISIBLE; pickVoice() }
-        cardBtn(cVoice, "Awaaz badlo (next voice)") { settings.visibility = View.GONE; msgScroll.visibility = View.VISIBLE; nextVoice() }
-        cardBtn(cVoice, "Awaaz test") { settings.visibility = View.GONE; msgScroll.visibility = View.VISIBLE; speak(sample()) }
-
-        // Card 5: Offline Memory & Tasks
-        val cMem = sectionCard(sp, "5. Notes, Memory & Scheduled Tasks")
-        cardBtn(cMem, "Mere Notes dekho") {
-            settings.visibility = View.GONE; msgScroll.visibility = View.VISIBLE
-            val (s, d) = MemoryStore.formatNotes(this, effLang())
-            bubble("a", if (d.isNotBlank()) "$s\n$d" else s, selectable = d.isNotBlank())
-        }
-        cardBtn(cMem, "Scheduled Tasks dekho") {
-            settings.visibility = View.GONE; msgScroll.visibility = View.VISIBLE
-            val (s, d) = Tasks.formatList(this, effLang())
-            bubble("a", if (d.isNotBlank()) "$s\n$d" else s, selectable = d.isNotBlank())
-        }
-        cardBtn(cMem, "Saare Notes clear karo") { MemoryStore.clearNotes(this); log("Notes saaf kar diye.") }
-        cardBtn(cMem, "Saare Tasks clear karo") { Tasks.clear(this); log("Scheduled tasks saaf kar diye.") }
-
-        // Card 6: Background Service & Permissions
-        val cSvc = sectionCard(sp, "6. Hello Sarvesh, Calls & Permissions")
-        cardLabel(cSvc, "Missed call par caller ko message (khali = default)", mutedInk, 12f)
-        msg = cardField(cSvc, "Auto-reply SMS message", p.getString("msg", "") ?: "")
-        wk = CheckBox(this).apply {
-            text = "Hamesha sunna: Hello Sarvesh (experimental)"
-            setTextColor(ink); isChecked = p.getBoolean("wake", false); cSvc.addView(this)
-        }
-        alw = CheckBox(this).apply {
-            text = "Bina wake word ke bhi hamesha sunna"
-            setTextColor(ink); isChecked = p.getBoolean("always", false); cSvc.addView(this)
-        }
-        cardBtn(cSvc, "1. Permissions do (mic, call, contacts, SMS)") {
-            val perms = mutableListOf(
-                Manifest.permission.RECORD_AUDIO, Manifest.permission.CALL_PHONE,
-                Manifest.permission.ANSWER_PHONE_CALLS, Manifest.permission.READ_CONTACTS,
-                Manifest.permission.READ_PHONE_STATE, Manifest.permission.READ_CALL_LOG, Manifest.permission.SEND_SMS
-            )
-            if (Build.VERSION.SDK_INT >= 33) perms.add(Manifest.permission.POST_NOTIFICATIONS)
-            requestPermissions(perms.toTypedArray(), 1)
-        }
-        cardBtn(cSvc, "2. Accessibility ON karo (Sarvesh)") { startActivity(Intent(Settings.ACTION_ACCESSIBILITY_SETTINGS)) }
-        cardBtn(cSvc, "3. Display over other apps allow karo") {
-            startActivity(Intent(Settings.ACTION_MANAGE_OVERLAY_PERMISSION, Uri.parse("package:$packageName")))
-        }
-        cardBtn(cSvc, "4. Battery: Unrestricted karo") { startActivity(Intent(Settings.ACTION_IGNORE_BATTERY_OPTIMIZATION_SETTINGS)) }
-        cardBtn(cSvc, "START Background Service", emerald, white) {
-            try {
-                save()
-                startSvc("START")
-                settings.visibility = View.GONE; msgScroll.visibility = View.VISIBLE
-                log("\u2705 Sarvesh background mein chalu hai")
-            } catch (e: Exception) { log("\u26A0 Service start fail: ${e.message}") }
-        }
-        cardBtn(cSvc, "STOP Service", red, white) {
-            stopService(Intent(this, JarvisService::class.java))
-            settings.visibility = View.GONE; msgScroll.visibility = View.VISIBLE
-            log("Service band")
-        }
-
-        gear.setOnClickListener {
-            val show = settings.visibility != View.VISIBLE
-            if (show) refreshModelPanel() else save()
-            settings.visibility = if (show) View.VISIBLE else View.GONE
-            msgScroll.visibility = if (show) View.GONE else View.VISIBLE
-        }
-
-        // Quick offline command chips
-        val chipScroll = HorizontalScrollView(this).apply { isHorizontalScrollBarEnabled = false; setPadding(dp(10), dp(4), dp(10), dp(2)) }
         val chipRow = LinearLayout(this).apply { orientation = LinearLayout.HORIZONTAL }
         val chips = listOf(
             "Torch ON" to "torch on",
             "Torch OFF" to "torch off",
-            "Battery" to "battery",
-            "Time" to "time",
+            "Message" to "bhai Ravi ko message karo",
+            "Away Mode" to "away mode on",
+            "80% Alert" to "80% charge ho jaye to batana",
+            "Claude" to "claude se calculator app banana hai",
+            "Resume" to "resume banao",
             "Tasks" to "mere tasks dikhao",
             "Notes" to "mere notes dikhao",
-            "RAM/Storage" to "phone info",
-            "Help" to "help",
-            "Python" to "python sikhao"
+            "Battery" to "battery",
+            "Help" to "help"
         )
         for ((lbl, cmd) in chips) {
-            val bChip = TextView(this).apply {
-                text = lbl
-                textSize = 12f
-                setTextColor(red)
-                background = rounded(softRed, 16, borderc, 1)
+            val tv = TextView(this).apply {
+                text = lbl; textSize = 11.5f; setTextColor(UiTheme.RED); typeface = Typeface.DEFAULT_BOLD
+                background = UiTheme.round(this@MainActivity, UiTheme.CARD, 16, UiTheme.BORDER, 1)
                 setPadding(dp(12), dp(6), dp(12), dp(6))
                 setOnClickListener { process(cmd) }
             }
-            chipRow.addView(bChip, LinearLayout.LayoutParams(-2, -2).apply { rightMargin = dp(6) })
+            chipRow.addView(tv, LinearLayout.LayoutParams(-2, -2).apply { rightMargin = dp(6) })
         }
         chipScroll.addView(chipRow)
         root.addView(chipScroll, LinearLayout.LayoutParams(-1, -2))
 
-        // Bottom input bar
-        val bar = LinearLayout(this).apply {
+        // Live Inline Recording Equalizer Strip
+        recBar = LinearLayout(this).apply {
             orientation = LinearLayout.HORIZONTAL
             gravity = Gravity.CENTER_VERTICAL
-            setBackgroundColor(cardc)
-            setPadding(dp(10), dp(8), dp(10), dp(10))
+            background = UiTheme.round(this@MainActivity, UiTheme.SOFT_RED, 16, UiTheme.RED, 1)
+            setPadding(dp(12), dp(6), dp(10), dp(6))
+            visibility = View.GONE
+        }
+        waveform = WaveformView(this)
+        recBar.addView(waveform, LinearLayout.LayoutParams(dp(90), dp(26)))
+        recStatusTv = TextView(this).apply {
+            text = "Sun raha hoon…"; textSize = 12f; setTextColor(UiTheme.RED); typeface = Typeface.DEFAULT_BOLD
+            recBar.addView(this, LinearLayout.LayoutParams(0, -2, 1f).apply { leftMargin = dp(10) })
+        }
+        recBar.addView(iconCircleBtn(R.drawable.ic_close, UiTheme.CARD, UiTheme.RED, 28) { stopInlineMic(submit = false) })
+        root.addView(recBar, LinearLayout.LayoutParams(-1, -2).apply { setMargins(dp(10), dp(2), dp(10), dp(2)) })
+
+        // Floating Pill Composer Bar with vector icons
+        composerWrap = LinearLayout(this).apply {
+            orientation = LinearLayout.HORIZONTAL
+            gravity = Gravity.CENTER_VERTICAL
+            background = UiTheme.round(this@MainActivity, UiTheme.CARD, 26, UiTheme.BORDER, 1)
+            setPadding(dp(12), dp(6), dp(6), dp(6))
         }
         input = EditText(this).apply {
-            hint = "Sarvesh se kuch bhi kaho (offline ready)…"
-            setHintTextColor(mutedInk)
-            setTextColor(ink)
-            background = rounded(bgc, 24, borderc, 1)
-            setPadding(dp(16), dp(10), dp(16), dp(10))
+            hint = "Boliye ya likhiye…"
+            setHintTextColor(UiTheme.MUTED)
+            setTextColor(UiTheme.INK)
+            background = null
+            textSize = 15f
+            setPadding(dp(6), dp(8), dp(8), dp(8))
             setSingleLine(true)
             imeOptions = EditorInfo.IME_ACTION_SEND
         }
-        bar.addView(input, LinearLayout.LayoutParams(0, -2, 1f))
-
-        fun roundBtn(label: String, bg: Int, tc: Int, f: () -> Unit) = Button(this).apply {
-            text = label; setTextColor(tc); background = rounded(bg, 22)
-            setPadding(0, 0, 0, 0); textSize = 18f
-            setOnClickListener { f() }
-            bar.addView(this, LinearLayout.LayoutParams(dp(44), dp(44)).apply { leftMargin = dp(6) })
-        }
+        composerWrap.addView(input, LinearLayout.LayoutParams(0, -2, 1f))
         fun sendTyped() {
             val q = input.text.toString().trim()
             if (q.isNotEmpty()) { process(q); input.setText("") }
         }
         input.setOnEditorActionListener { _, _, _ -> sendTyped(); true }
-        roundBtn("\uD83C\uDFA4", softRed, red) { startVoice() }
-        roundBtn("\uD83C\uDFA7", emerald, white) { openVoice() }
-        roundBtn("\u2191", red, white) { sendTyped() }
-        root.addView(View(this).apply { setBackgroundColor(borderc) }, LinearLayout.LayoutParams(-1, dp(1)))
-        root.addView(bar, LinearLayout.LayoutParams(-1, -2))
 
-        // Voice Mode Overlay — Red & Light gradient (NO black UI!)
+        micBtnWrap = iconCircleBtn(R.drawable.ic_mic, UiTheme.SOFT_RED, UiTheme.RED, 40) { toggleInlineMic() }
+        composerWrap.addView(micBtnWrap, LinearLayout.LayoutParams(dp(40), dp(40)).apply { leftMargin = dp(4) })
+        composerWrap.addView(
+            iconCircleBtn(R.drawable.ic_wave, UiTheme.EMERALD, UiTheme.WHITE, 40) { openVoice() },
+            LinearLayout.LayoutParams(dp(40), dp(40)).apply { leftMargin = dp(5) }
+        )
+        val sendBtn = FrameLayout(this).apply {
+            background = UiTheme.gradientRound(this@MainActivity, UiTheme.RED_LIGHT, UiTheme.RED_DARK, 20)
+            addView(UiTheme.iconView(this@MainActivity, R.drawable.ic_send, UiTheme.WHITE, 18), FrameLayout.LayoutParams(dp(18), dp(18), Gravity.CENTER))
+            setOnClickListener { sendTyped() }
+        }
+        composerWrap.addView(sendBtn, LinearLayout.LayoutParams(dp(40), dp(40)).apply { leftMargin = dp(5) })
+        root.addView(composerWrap, LinearLayout.LayoutParams(-1, -2).apply { setMargins(dp(10), dp(4), dp(10), dp(10)) })
+
+        // Voice Mode Overlay — Red & Light radial aesthetic with reactive orb & tap-to-interrupt
         vo = FrameLayout(this).apply {
             background = GradientDrawable(
                 GradientDrawable.Orientation.TOP_BOTTOM,
-                intArrayOf(0xFFFFF5F6.toInt(), 0xFFFFE1E7.toInt())
+                intArrayOf(0xFFFFF5F7.toInt(), 0xFFFFDCE5.toInt())
             )
             visibility = View.GONE
             isClickable = true
         }
-        orb = OrbView(this)
+        orb = OrbView(this).apply {
+            setOnClickListener { startSvc("INTERRUPT") }
+        }
         vo.addView(orb, FrameLayout.LayoutParams(-1, -1))
         orbLabel = TextView(this).apply {
-            text = "Sun raha hoon…"
-            setTextColor(red)
-            textSize = 14f
-            typeface = Typeface.DEFAULT_BOLD
-            gravity = Gravity.CENTER
+            text = "Sun raha hoon…"; setTextColor(UiTheme.RED); textSize = 14f; typeface = Typeface.DEFAULT_BOLD; gravity = Gravity.CENTER
         }
-        vo.addView(orbLabel, FrameLayout.LayoutParams(-1, -2, Gravity.TOP or Gravity.CENTER_HORIZONTAL).apply { topMargin = dp(84) })
+        vo.addView(orbLabel, FrameLayout.LayoutParams(-1, -2, Gravity.TOP or Gravity.CENTER_HORIZONTAL).apply { topMargin = dp(76) })
         cap = TextView(this).apply {
-            setTextColor(ink)
-            textSize = 16f
-            gravity = Gravity.CENTER
-            setPadding(dp(24), 0, dp(24), 0)
+            setTextColor(UiTheme.INK); textSize = 15.5f; gravity = Gravity.CENTER
+            background = UiTheme.round(this@MainActivity, 0xCCFFFFFF.toInt(), 18, UiTheme.BORDER, 1)
+            setPadding(dp(18), dp(12), dp(18), dp(12))
         }
-        vo.addView(cap, FrameLayout.LayoutParams(-1, -2, Gravity.BOTTOM).apply { bottomMargin = dp(136) })
-        val closeBtn = Button(this).apply {
-            text = "\u2715  Band karo"
-            isAllCaps = false
-            setTextColor(white)
-            background = rounded(red, 26)
-            setPadding(dp(22), 0, dp(22), 0)
-            setOnClickListener { closeVoice() }
-        }
-        vo.addView(closeBtn, FrameLayout.LayoutParams(-2, dp(50), Gravity.BOTTOM or Gravity.CENTER_HORIZONTAL).apply { bottomMargin = dp(54) })
+        vo.addView(cap, FrameLayout.LayoutParams(-1, -2, Gravity.BOTTOM).apply {
+            setMargins(dp(20), 0, dp(20), dp(128))
+        })
+        val vRow = LinearLayout(this).apply { orientation = LinearLayout.HORIZONTAL; gravity = Gravity.CENTER }
+        vRow.addView(actionBtn("Pause / Resume", UiTheme.CARD, UiTheme.INK) { startSvc("PAUSE_TOGGLE") },
+            LinearLayout.LayoutParams(-2, dp(48)).apply { rightMargin = dp(10) })
+        vRow.addView(actionBtn("Band karo", UiTheme.RED, UiTheme.WHITE) { closeVoice() },
+            LinearLayout.LayoutParams(-2, dp(48)))
+        vo.addView(vRow, FrameLayout.LayoutParams(-2, -2, Gravity.BOTTOM or Gravity.CENTER_HORIZONTAL).apply { bottomMargin = dp(54) })
 
         val frame = FrameLayout(this)
         frame.addView(root, FrameLayout.LayoutParams(-1, -1))
         frame.addView(vo, FrameLayout.LayoutParams(-1, -1))
 
-        // Handle Android 15 edge-to-edge system bars & keyboard cleanly
         ViewCompat.setOnApplyWindowInsetsListener(frame) { v, insets ->
             val sys = insets.getInsets(WindowInsetsCompat.Type.systemBars() or WindowInsetsCompat.Type.ime())
             v.setPadding(sys.left, sys.top, sys.right, sys.bottom)
             insets
         }
 
-        JarvisService.log = { s -> runOnUiThread { log(s); if (voiceUp) cap.text = s.take(160) } }
+        JarvisService.log = { s -> runOnUiThread { log(s); if (voiceUp) cap.text = s.take(180) } }
         setContentView(frame)
 
-        // Restore saved offline chat history
+        // Restore saved offline chat history or display unique welcome hero card
         val saved = ChatStore.load(this)
         if (saved.isNotEmpty()) {
             for (e in saved) bubble(e.role, e.text, e.selectable, persist = false)
         } else {
-            bubble("a", "नमस्ते! मैं सर्वेश V2.9 हूँ। अब बिना API की के भी ऑफलाइन मोड में तैयार हूँ — लिखिए, नीचे quick chip दबाइए, या माइक से बोलिए।")
-            log("Offline ready: call, torch, alarm, repeating tasks, notes, math, unit converter, coding/hacking guides + optional Qwen2.5 1.5B local AI.")
+            addWelcomeHero()
         }
 
         refreshStatusPill()
+        startBannerPoll()
+        Thread { Match.warmApps(this) }.start()
         if (ModelDownloadManager.savedDownloadId(this) >= 0L && ModelDownloadManager.existingValidModel(this) == null) {
             startDownloadPolling()
+        }
+    }
+
+    override fun onResume() {
+        super.onResume()
+        if (::settings.isInitialized && settings.visibility == View.VISIBLE) {
+            refreshLiveDashboard()
+        } else {
+            refreshStatusPill()
         }
     }
 
@@ -986,14 +1599,18 @@ class MainActivity : Activity() {
         super.onTrimMemory(level)
         if (level >= ComponentCallbacks2.TRIM_MEMORY_RUNNING_CRITICAL || level >= ComponentCallbacks2.TRIM_MEMORY_COMPLETE) {
             LlamaCppEngine.unloadShared()
-            refreshModelPanel()
+            refreshLiveDashboard()
         }
     }
 
     override fun onDestroy() {
         stopDownloadPolling()
+        bannerPollRunnable?.let { uiHandler.removeCallbacks(it) }
+        try { inlineSr?.destroy() } catch (_: Exception) {}
         JarvisService.log = null
         JarvisService.state = null
+        JarvisService.rms = null
+        JarvisService.partial = null
         tts?.shutdown()
         super.onDestroy()
     }
