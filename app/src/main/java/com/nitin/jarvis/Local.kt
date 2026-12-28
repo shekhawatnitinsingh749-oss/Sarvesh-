@@ -252,6 +252,15 @@ object Local {
             if (hasMat) apps.add("matiks")
             return res(act("streak_play").put("apps", apps.joinToString(",")), say = "")
         }
+        // 4c. Generic "is game ko khelo" / "game khelo" / "auto play on" attaches to whatever game is open!
+        val wantsGenericPlay = (hasSub(
+            "game khelo", "ye game", "is game", "yah game", "play this game",
+            "auto play", "autoplay", "khel kar dikhao", "game khel",
+            "गेम खेलो", "इस गेम को खेलो", "ये गेम खेलो"
+        ) && !hasWord("banao", "bana", "create", "build", "make", "download", "install", "uninstall", "delete", "बनाओ"))
+        if (wantsGenericPlay && !hasWord("band", "stop", "roko", "off", "बंद", "रोको")) {
+            return res(act("streak_play").put("apps", "current"), say = "")
+        }
 
         // 5. Offline personal memory: user name & notes
         val nameSet = Regex("(?:mera naam|my name is|मेरा नाम)\\s+([\\p{L}]+)(?:\\s+(?:hai|है))?", RegexOption.IGNORE_CASE).find(raw.trim())

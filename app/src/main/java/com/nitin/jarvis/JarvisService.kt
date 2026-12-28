@@ -316,7 +316,7 @@ class JarvisService : Service(), TextToSpeech.OnInitListener {
             PendingIntent.FLAG_IMMUTABLE or PendingIntent.FLAG_UPDATE_CURRENT
         )
         val n = Notification.Builder(this, ch)
-            .setContentTitle("Sarvesh v2.9.6 chalu hai")
+            .setContentTitle("Sarvesh v2.9.7 chalu hai")
             .setContentText("Auto-Play • Screen Q&A • Mail Search • Anti-Theft Guard")
             .setSmallIcon(android.R.drawable.ic_btn_speak_now)
             .setContentIntent(openPi)

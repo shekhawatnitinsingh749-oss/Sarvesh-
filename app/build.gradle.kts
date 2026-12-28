@@ -16,8 +16,8 @@ android {
         applicationId = "com.nitin.jarvis"
         minSdk = 26
         targetSdk = 35
-        versionCode = 35
-        versionName = "2.9.6"
+        versionCode = 36
+        versionName = "2.9.7"
         buildConfigField("boolean", "LLAMA_NATIVE_ENABLED", enableLlamaNative.toString())
 
         if (enableLlamaNative) {

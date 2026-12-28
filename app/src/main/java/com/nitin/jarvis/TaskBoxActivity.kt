@@ -173,9 +173,15 @@ class TaskBoxActivity : Activity() {
         rowBar.addView(pillBtn("Accessibility") {
             startActivity(Intent(Settings.ACTION_ACCESSIBILITY_SETTINGS))
         }, LinearLayout.LayoutParams(-2, dp(40)).apply { leftMargin = dp(4) })
+        rowBar.addView(pillBtn("Copy Debug") {
+            val rep = StreakPilot.buildDebugReport(this)
+            val cm = getSystemService(CLIPBOARD_SERVICE) as android.content.ClipboardManager
+            cm.setPrimaryClip(android.content.ClipData.newPlainText("sarvesh_game_diag", rep))
+            Toast.makeText(this, "Game Debug copied! Paste karke bhej sakte ho.", Toast.LENGTH_LONG).show()
+        }, LinearLayout.LayoutParams(-2, dp(40)).apply { leftMargin = dp(4) })
         cAssist.addView(rowBar, LinearLayout.LayoutParams(-1, -2).apply { topMargin = dp(8) })
         TextView(this).apply {
-            text = "Honest note: Login/CAPTCHA/payments main kabhi bypass nahi karta. Canvas-based games (jahan Accessibility text na mile) mein timer/streak track aur reminders milte hain."
+            text = "v2.9.7 Auto-Player: Real touch gestures + fuzzy Start/Check/Continue + Sidebar live HUD. Offline mode: Matiks readable math/keypad + Duo starter vocab. Full Duo translations & Canvas games: Settings mein Gemini API key dalkar Auto/Online rakho."
             textSize = 10.5f; setTextColor(UiTheme.MUTED)
             cAssist.addView(this, LinearLayout.LayoutParams(-1, -2).apply { topMargin = dp(6) })
         }
@@ -295,10 +301,13 @@ class TaskBoxActivity : Activity() {
         matBadgeTv.setTextColor(if (matDone) UiTheme.EMERALD else UiTheme.AMBER)
         matBadgeTv.background = UiTheme.round(this, if (matDone) UiTheme.EMERALD_BG else UiTheme.AMBER_BG, 10)
 
+        val hasKey = !(p.getString("key", "") ?: "").filter { !it.isWhitespace() }.isBlank()
+        val aiReady = hasKey && NetworkUtils.brainMode(this) != NetworkUtils.MODE_OFFLINE
+        val readyLine = "Acc: ${if (JarvisAccessibility.inst != null) "ON" else "OFF/DISC"}  •  HUD: ${if (Settings.canDrawOverlays(this)) "ON" else "OFF"}  •  Vision AI: ${if (aiReady) "READY" else "OFFLINE"}"
         pilotBanner.text = if (StreakPilot.isActive) {
-            "ACTIVE: ${StreakPilot.statusText}  (tap to STOP)"
+            "ACTIVE: ${StreakPilot.statusText}  (tap to STOP)\n$readyLine"
         } else {
-            "Pilot: ${StreakPilot.statusText}  •  Acc: ${if (JarvisAccessibility.inst != null) "CONNECTED" else "OFF/DISCONNECTED"}"
+            "Pilot: ${StreakPilot.statusText}\n$readyLine"
         }
         sidebarBtn.text = if (FloatingSidebarService.isRunning) "Stop Floating Sidebar" else "Start Floating Sidebar"
 

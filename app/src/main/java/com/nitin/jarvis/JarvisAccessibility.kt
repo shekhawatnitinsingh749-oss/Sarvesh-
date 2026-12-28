@@ -13,6 +13,7 @@ import android.os.Bundle
 import android.provider.Settings
 import android.view.accessibility.AccessibilityEvent
 import android.view.accessibility.AccessibilityNodeInfo
+import android.view.accessibility.AccessibilityWindowInfo
 import java.util.Locale
 
 data class ForegroundSnapshot(val pkg: String, val text: String)
@@ -21,6 +22,10 @@ class JarvisAccessibility : AccessibilityService() {
     companion object {
         @Volatile var inst: JarvisAccessibility? = null
         @Volatile var lastActionDiag: String = "No auto-action run yet"
+        @Volatile var lastGestureDiag: String = ""
+        @Volatile var lastDumpPkg: String = ""
+        @Volatile var lastDumpLineCount: Int = 0
+        @Volatile var lastDumpClickableCount: Int = 0
 
         private val WHATSAPP_PACKAGES = setOf("com.whatsapp", "com.whatsapp.w4b")
         private val SPOTIFY_PACKAGES = setOf("com.spotify.music")
@@ -29,6 +34,21 @@ class JarvisAccessibility : AccessibilityService() {
             "com.whatsapp.w4b:id/send"
         )
         private val SEND_LABELS = setOf("send", "send message", "भेजें", "सेंड", "submit", "send prompt")
+
+        fun isIgnoredOverlayPackage(pkg: String, selfPkg: String): Boolean {
+            if (pkg.isBlank() || pkg == selfPkg) return true
+            val l = pkg.lowercase(Locale.ROOT)
+            return l.contains("inputmethod") || l.contains("honeyboard") ||
+                l.contains("swiftkey") || l.contains("systemui") ||
+                l.contains("latinime") || l.contains("gboard")
+        }
+
+        fun isLauncherPackage(pkg: String): Boolean {
+            val l = pkg.lowercase(Locale.ROOT)
+            return l.contains("launcher") || l.contains("trebuchet") ||
+                l.contains("nexuslauncher") || l.contains("quickstep") ||
+                l == "com.miui.home" || l == "com.sec.android.app.launcher"
+        }
 
         fun isBlockedSensitiveClick(label: String): Boolean {
             val l = label.lowercase(Locale.ROOT).trim()
@@ -76,52 +96,122 @@ class JarvisAccessibility : AccessibilityService() {
     fun screenshot(): Boolean = if (Build.VERSION.SDK_INT >= 28) performGlobalAction(GLOBAL_ACTION_TAKE_SCREENSHOT) else false
     fun lock(): Boolean = if (Build.VERSION.SDK_INT >= 28) performGlobalAction(GLOBAL_ACTION_LOCK_SCREEN) else false
 
-    // Scans BOTH rootInActiveWindow AND interactive windows so Gboard/IME keyboard never hides the target app!
+    // Scans BOTH rootInActiveWindow AND interactive windows (preferring largest TYPE_APPLICATION window)
+    // so keyboards, SystemUI, or floating overlays never hide the active game/app!
     private fun findWindowRoot(targetPkgs: Set<String> = emptySet()): AccessibilityNodeInfo? {
         try {
             val active = rootInActiveWindow
             if (active != null) {
                 val activePkg = active.packageName?.toString().orEmpty()
-                if (targetPkgs.isEmpty() || activePkg in targetPkgs) {
-                    if (activePkg != "com.google.android.inputmethod.latin") return active
+                if (targetPkgs.isNotEmpty() && activePkg in targetPkgs) {
+                    return active
+                }
+                if (targetPkgs.isEmpty() && !isIgnoredOverlayPackage(activePkg, packageName)) {
+                    return active
                 }
             }
             val winList = windows
             if (winList != null) {
-                for (w in winList) {
-                    val r = w.root ?: continue
-                    val pkg = r.packageName?.toString().orEmpty()
-                    if (pkg.isBlank() || pkg == packageName) continue
-                    if (targetPkgs.isNotEmpty() && pkg in targetPkgs) return r
-                }
-                if (targetPkgs.isEmpty()) {
+                if (targetPkgs.isNotEmpty()) {
+                    for (w in winList) {
+                        if (w.type != AccessibilityWindowInfo.TYPE_APPLICATION) continue
+                        val r = w.root ?: continue
+                        val pkg = r.packageName?.toString().orEmpty()
+                        if (pkg in targetPkgs) return r
+                    }
                     for (w in winList) {
                         val r = w.root ?: continue
                         val pkg = r.packageName?.toString().orEmpty()
-                        if (pkg.isNotBlank() && pkg != packageName &&
-                            !pkg.contains("inputmethod") && !pkg.contains("systemui")) {
-                            return r
+                        if (pkg in targetPkgs) return r
+                    }
+                    return null
+                } else {
+                    var bestAppRoot: AccessibilityNodeInfo? = null
+                    var bestArea = -1L
+                    val tmpRect = Rect()
+                    for (w in winList) {
+                        if (w.type != AccessibilityWindowInfo.TYPE_APPLICATION) continue
+                        val r = w.root ?: continue
+                        val pkg = r.packageName?.toString().orEmpty()
+                        if (isIgnoredOverlayPackage(pkg, packageName)) continue
+                        w.getBoundsInScreen(tmpRect)
+                        val area = tmpRect.width().toLong().coerceAtLeast(1L) * tmpRect.height().toLong().coerceAtLeast(1L)
+                        if (area > bestArea) {
+                            bestArea = area
+                            bestAppRoot = r
                         }
+                    }
+                    if (bestAppRoot != null) return bestAppRoot
+                    for (w in winList) {
+                        val r = w.root ?: continue
+                        val pkg = r.packageName?.toString().orEmpty()
+                        if (!isIgnoredOverlayPackage(pkg, packageName)) return r
                     }
                 }
             }
-            return active
+            return if (targetPkgs.isEmpty() && active != null && active.packageName?.toString() != packageName) active else null
         } catch (_: Exception) {
             return rootInActiveWindow
         }
     }
 
-    private fun tapBounds(node: AccessibilityNodeInfo): Boolean {
+    fun currentForegroundPackage(): String {
+        val pkg = findWindowRoot(emptySet())?.packageName?.toString().orEmpty()
+        return if (isIgnoredOverlayPackage(pkg, packageName)) "" else pkg
+    }
+
+    private fun tapScreenPoint(x: Float, y: Float, holdMs: Long = 95L): Boolean {
+        return try {
+            val dm = resources.displayMetrics
+            val cx = x.coerceIn(1f, (dm.widthPixels - 2).coerceAtLeast(1).toFloat())
+            val cy = y.coerceIn(1f, (dm.heightPixels - 2).coerceAtLeast(1).toFloat())
+            val path = Path().apply { moveTo(cx, cy) }
+            val stroke = GestureDescription.StrokeDescription(path, 0L, holdMs)
+            val gesture = GestureDescription.Builder().addStroke(stroke).build()
+            val queued = dispatchGesture(gesture, object : GestureResultCallback() {
+                override fun onCompleted(gestureDescription: GestureDescription?) {
+                    lastGestureDiag = "OK (${cx.toInt()},${cy.toInt()})"
+                }
+                override fun onCancelled(gestureDescription: GestureDescription?) {
+                    lastGestureDiag = "CANCELLED (${cx.toInt()},${cy.toInt()})"
+                }
+            }, null)
+            if (!queued) lastGestureDiag = "REJECTED (${cx.toInt()},${cy.toInt()})"
+            queued
+        } catch (e: Exception) {
+            lastGestureDiag = "ERR: ${e.message ?: "gesture"}"
+            false
+        }
+    }
+
+    // Dispatches a real touch gesture at Gemini Vision normalized coordinates (0..1000 x 0..1000)
+    fun tapNormalizedPoint(normX: Int, normY: Int, holdMs: Long = 95L): Boolean {
+        val nx = normX.coerceIn(5, 995)
+        val ny = normY.coerceIn(5, 995)
+        val dm = resources.displayMetrics
+        val px = dm.widthPixels * (nx / 1000f)
+        val py = dm.heightPixels * (ny / 1000f)
+        val ok = tapScreenPoint(px, py, holdMs)
+        lastActionDiag = if (ok) "Vision tap ($nx,$ny) → (${px.toInt()},${py.toInt()})" else "Vision tap FAILED ($nx,$ny)"
+        return ok
+    }
+
+    private fun tapBounds(node: AccessibilityNodeInfo, holdMs: Long = 95L): Boolean {
         return try {
             val rect = Rect()
             node.getBoundsInScreen(rect)
             if (rect.width() <= 0 || rect.height() <= 0) return false
-            val cx = rect.exactCenterX()
-            val cy = rect.exactCenterY()
-            val path = Path().apply { moveTo(cx, cy) }
-            val stroke = GestureDescription.StrokeDescription(path, 0L, 60L)
-            val gesture = GestureDescription.Builder().addStroke(stroke).build()
-            dispatchGesture(gesture, null, null)
+            tapScreenPoint(rect.exactCenterX(), rect.exactCenterY(), holdMs)
+        } catch (_: Exception) {
+            false
+        }
+    }
+
+    private fun hasPositiveBounds(node: AccessibilityNodeInfo): Boolean {
+        return try {
+            val rect = Rect()
+            node.getBoundsInScreen(rect)
+            rect.width() > 0 && rect.height() > 0
         } catch (_: Exception) {
             false
         }
@@ -303,37 +393,63 @@ class JarvisAccessibility : AccessibilityService() {
     }
 
     fun clickSafeButtonLabel(labels: Set<String>, targetPkgs: Set<String> = emptySet()): Boolean =
-        clickSafeButtonFiltered(labels, targetPkgs, ::isBlockedSensitiveClick)
+        clickSafeButtonFiltered(labels, targetPkgs, ::isBlockedSensitiveClick, preferGesture = false)
 
     fun clickSafeButtonFiltered(
         labels: Set<String>,
         targetPkgs: Set<String> = emptySet(),
-        isBlocked: (String) -> Boolean
+        isBlocked: (String) -> Boolean,
+        preferGesture: Boolean = false
     ): Boolean {
         val root = findWindowRoot(targetPkgs) ?: return false
-        fun walk(n: AccessibilityNodeInfo?): AccessibilityNodeInfo? {
-            if (n == null) return null
-            val txt = n.text?.toString()?.lowercase(Locale.ROOT)?.trim().orEmpty()
-            val cd = n.contentDescription?.toString()?.lowercase(Locale.ROOT)?.trim().orEmpty()
-            if (n.isVisibleToUser && n.isEnabled && (txt in labels || cd in labels) &&
-                !isBlocked("$txt $cd")) {
-                return n
+        val rawLow = labels.map { it.lowercase(Locale.ROOT).trim() }.toSet()
+        fun findHit(requireVisible: Boolean): AccessibilityNodeInfo? {
+            fun walk(n: AccessibilityNodeInfo?, depth: Int): AccessibilityNodeInfo? {
+                if (n == null || depth > 36) return null
+                val okVis = if (requireVisible) n.isVisibleToUser else hasPositiveBounds(n)
+                if (okVis && n.isEnabled) {
+                    val txtRaw = n.text?.toString()?.trim().orEmpty()
+                    val cdRaw = n.contentDescription?.toString()?.trim().orEmpty()
+                    val txtLow = txtRaw.lowercase(Locale.ROOT)
+                    val cdLow = cdRaw.lowercase(Locale.ROOT)
+                    if (!isBlocked("$txtRaw $cdRaw")) {
+                        val hitTxt = txtRaw.isNotBlank() && (txtLow in rawLow || StreakPilot.matchesSafeLabel(txtRaw, labels))
+                        val hitCd = cdRaw.isNotBlank() && (cdLow in rawLow || StreakPilot.matchesSafeLabel(cdRaw, labels))
+                        if (hitTxt || hitCd) return n
+                    }
+                }
+                for (i in 0 until n.childCount) walk(n.getChild(i), depth + 1)?.let { return it }
+                return null
             }
-            for (i in 0 until n.childCount) walk(n.getChild(i))?.let { return it }
-            return null
+            return walk(root, 0)
         }
-        val hit = walk(root) ?: return false
-        val ok = clickOrTap(hit, allowGesture = true)
+        val hit = findHit(requireVisible = true) ?: findHit(requireVisible = false) ?: return false
+        val ok = clickOrTapDeep(hit, allowGesture = true, preferGesture = preferGesture)
         if (ok) {
             val lbl = (hit.text?.toString().orEmpty().ifBlank { hit.contentDescription?.toString().orEmpty() }).take(24)
-            lastActionDiag = "Auto-advanced '$lbl'"
+            lastActionDiag = "Auto-advanced '$lbl' (${if (preferGesture) "gesture" else "click"})"
         }
         return ok
     }
 
-    // Walks up to 4 ancestors looking for clickable container (handles Compose/Flutter/React Native games!)
-    private fun clickOrTapDeep(n0: AccessibilityNodeInfo?, allowGesture: Boolean = true): Boolean {
+    // For real games (Flutter/Unity/Compose/React Native), preferGesture=true sends a real 95ms touch stroke
+    // at node center because ACTION_CLICK frequently returns true without triggering game touch listeners!
+    private fun clickOrTapDeep(
+        n0: AccessibilityNodeInfo?,
+        allowGesture: Boolean = true,
+        preferGesture: Boolean = false
+    ): Boolean {
         if (n0 == null) return false
+        if (preferGesture && allowGesture) {
+            if (tapBounds(n0, holdMs = 95L)) return true
+            var p = n0.parent
+            var d = 0
+            while (p != null && d < 4) {
+                if (tapBounds(p, holdMs = 95L)) return true
+                p = p.parent
+                d++
+            }
+        }
         if (n0.isClickable && n0.isEnabled && n0.performAction(AccessibilityNodeInfo.ACTION_CLICK)) {
             return true
         }
@@ -346,7 +462,7 @@ class JarvisAccessibility : AccessibilityService() {
             n = n.parent
             depth++
         }
-        return if (allowGesture) tapBounds(n0) else false
+        return if (allowGesture) tapBounds(n0, holdMs = 95L) else false
     }
 
     data class ScreenDump(
@@ -365,25 +481,36 @@ class JarvisAccessibility : AccessibilityService() {
         val clickables = ArrayList<String>()
         val seenClick = HashSet<String>()
         var hasEdit = false
-        fun walk(n: AccessibilityNodeInfo?, depth: Int) {
-            if (n == null || depth > 32 || (lines.size > 80 && clickables.size > 40)) return
-            if (n.isVisibleToUser) {
-                if (n.isEditable && n.isEnabled) hasEdit = true
-                val txt = n.text?.toString()?.trim().orEmpty()
-                val cd = n.contentDescription?.toString()?.trim().orEmpty()
-                val isClickLike = n.isClickable || n.parent?.isClickable == true
-                if (txt.isNotBlank() && seenLines.add(txt)) lines.add(txt)
-                if (cd.isNotBlank() && cd != txt && seenLines.add(cd)) lines.add(cd)
-                if (isClickLike && n.isEnabled) {
-                    val lbl = if (txt.isNotBlank()) txt else cd
-                    if (lbl.isNotBlank() && lbl.length <= 64 && seenClick.add(lbl.lowercase(Locale.ROOT))) {
-                        clickables.add(lbl)
+
+        fun collectPass(requireVisible: Boolean) {
+            fun walk(n: AccessibilityNodeInfo?, depth: Int) {
+                if (n == null || depth > 36 || (lines.size > 90 && clickables.size > 50)) return
+                val okVis = if (requireVisible) n.isVisibleToUser else hasPositiveBounds(n)
+                if (okVis) {
+                    if (n.isEditable && n.isEnabled) hasEdit = true
+                    val txt = n.text?.toString()?.trim().orEmpty()
+                    val cd = n.contentDescription?.toString()?.trim().orEmpty()
+                    val isClickLike = n.isClickable || n.parent?.isClickable == true
+                    if (txt.isNotBlank() && seenLines.add(txt)) lines.add(txt)
+                    if (cd.isNotBlank() && cd != txt && seenLines.add(cd)) lines.add(cd)
+                    if (isClickLike && n.isEnabled) {
+                        val lbl = if (txt.isNotBlank()) txt else cd
+                        if (lbl.isNotBlank() && lbl.length <= 64 && seenClick.add(lbl.lowercase(Locale.ROOT))) {
+                            clickables.add(lbl)
+                        }
                     }
                 }
+                for (i in 0 until n.childCount) walk(n.getChild(i), depth + 1)
             }
-            for (i in 0 until n.childCount) walk(n.getChild(i), depth + 1)
+            walk(root, 0)
         }
-        walk(root, 0)
+        collectPass(requireVisible = true)
+        if (lines.size < 2 && clickables.isEmpty()) {
+            collectPass(requireVisible = false)
+        }
+        lastDumpPkg = pkg
+        lastDumpLineCount = lines.size
+        lastDumpClickableCount = clickables.size
         return ScreenDump(pkg, lines, clickables, hasEdit)
     }
 
@@ -391,35 +518,42 @@ class JarvisAccessibility : AccessibilityService() {
     fun tapGameOption(
         answerText: String,
         targetPkgs: Set<String>,
-        isBlocked: (String) -> Boolean
+        isBlocked: (String) -> Boolean,
+        preferGesture: Boolean = true
     ): Boolean {
-        val want = answerText.trim().lowercase(Locale.ROOT)
+        val want = answerText.trim().lowercase(Locale.ROOT).replace(Regex("\\s+"), " ")
         if (want.isBlank()) return false
         val root = findWindowRoot(targetPkgs) ?: return false
-        var exactHit: AccessibilityNodeInfo? = null
-        var containsHit: AccessibilityNodeInfo? = null
-        fun walk(n: AccessibilityNodeInfo?, depth: Int) {
-            if (n == null || depth > 32) return
-            if (n.isVisibleToUser && n.isEnabled) {
-                val txt = n.text?.toString()?.trim()?.lowercase(Locale.ROOT).orEmpty()
-                val cd = n.contentDescription?.toString()?.trim()?.lowercase(Locale.ROOT).orEmpty()
-                val id = n.viewIdResourceName?.lowercase(Locale.ROOT).orEmpty()
-                val isMeta = id.contains("timer") || id.contains("score") || id.contains("clock") || id.contains("streak") || id.contains("heart")
-                if (!isMeta && !isBlocked("$txt $cd")) {
-                    if (txt == want || cd == want) {
-                        if (exactHit == null) exactHit = n
-                    } else if (containsHit == null && want.length >= 2 && (txt.contains(want) || cd.contains(want)) &&
-                        (txt.length <= want.length + 14 || cd.length <= want.length + 14)) {
-                        containsHit = n
+
+        fun searchPass(requireVisible: Boolean): AccessibilityNodeInfo? {
+            var exactHit: AccessibilityNodeInfo? = null
+            var containsHit: AccessibilityNodeInfo? = null
+            fun walk(n: AccessibilityNodeInfo?, depth: Int) {
+                if (n == null || depth > 36) return
+                val okVis = if (requireVisible) n.isVisibleToUser else hasPositiveBounds(n)
+                if (okVis && n.isEnabled) {
+                    val txt = n.text?.toString()?.trim()?.lowercase(Locale.ROOT)?.replace(Regex("\\s+"), " ").orEmpty()
+                    val cd = n.contentDescription?.toString()?.trim()?.lowercase(Locale.ROOT)?.replace(Regex("\\s+"), " ").orEmpty()
+                    val id = n.viewIdResourceName?.lowercase(Locale.ROOT).orEmpty()
+                    val isMeta = id.contains("timer") || id.contains("score") || id.contains("clock") || id.contains("streak") || id.contains("heart")
+                    if (!isMeta && !isBlocked("$txt $cd")) {
+                        if (txt == want || cd == want) {
+                            if (exactHit == null || (n.isClickable && !exactHit!!.isClickable)) exactHit = n
+                        } else if (containsHit == null && want.length >= 2 && (txt.contains(want) || cd.contains(want)) &&
+                            (txt.length <= want.length + 14 || cd.length <= want.length + 14)) {
+                            containsHit = n
+                        }
                     }
                 }
+                for (i in 0 until n.childCount) walk(n.getChild(i), depth + 1)
             }
-            for (i in 0 until n.childCount) walk(n.getChild(i), depth + 1)
+            walk(root, 0)
+            return exactHit ?: containsHit
         }
-        walk(root, 0)
-        val hit = exactHit ?: containsHit ?: return false
-        val ok = clickOrTapDeep(hit, allowGesture = true)
-        if (ok) lastActionDiag = "Tapped option '$answerText'"
+
+        val hit = searchPass(requireVisible = true) ?: searchPass(requireVisible = false) ?: return false
+        val ok = clickOrTapDeep(hit, allowGesture = true, preferGesture = preferGesture)
+        if (ok) lastActionDiag = "Tapped '$answerText' (${if (preferGesture) "gesture" else "click"})"
         return ok
     }
 
@@ -428,7 +562,7 @@ class JarvisAccessibility : AccessibilityService() {
         answerText: String,
         targetPkgs: Set<String>,
         isBlocked: (String) -> Boolean
-    ): Boolean = tapGameOption(answerText, targetPkgs, isBlocked)
+    ): Boolean = tapGameOption(answerText, targetPkgs, isBlocked, preferGesture = true)
 
     // Taps digit-by-digit keypad keys (e.g. "144" -> '1','4','4', then OK/=/Submit/Check)
     fun tapKeypadSequence(
@@ -448,19 +582,20 @@ class JarvisAccessibility : AccessibilityService() {
         fun step() {
             if (idx < chars.size) {
                 val ch = chars[idx].toString()
-                val ok = tapGameOption(ch, targetPkgs, isBlocked)
+                val ok = tapGameOption(ch, targetPkgs, isBlocked, preferGesture = true)
                 if (!ok) {
                     onDone(false)
                     return
                 }
                 idx++
-                h.postDelayed({ step() }, 150L)
+                h.postDelayed({ step() }, 170L)
             } else {
-                // Optional submit/enter button
-                val submitLabels = setOf("=", "ok", "okay", "submit", "check", "enter", "done", "next", "✓", "✔", "↵")
-                clickSafeButtonFiltered(submitLabels, targetPkgs, isBlocked)
-                lastActionDiag = "Keypad entered '$clean'"
-                onDone(true)
+                h.postDelayed({
+                    val submitLabels = setOf("=", "ok", "okay", "submit", "check", "enter", "done", "next", "✓", "✔", "↵")
+                    clickSafeButtonFiltered(submitLabels, targetPkgs, isBlocked, preferGesture = true)
+                    lastActionDiag = "Keypad entered '$clean'"
+                    onDone(true)
+                }, 180L)
             }
         }
         step()

@@ -1071,7 +1071,7 @@ object Actions {
                         )
                     } else {
                         val styleIdx = when (kind) { "logo" -> MediaStudio.STYLE_MINIMAL; "wallpaper" -> MediaStudio.STYLE_NEON; else -> MediaStudio.STYLE_CRIMSON }
-                        val bmp = MediaStudio.generateGraphic(prompt, "Created offline with Sarvesh V2.9.6", styleIdx, ratioIdx)
+                        val bmp = MediaStudio.generateGraphic(prompt, "Created offline with Sarvesh V2.9.7", styleIdx, ratioIdx)
                         val savedFile = MediaStudio.saveToAppFiles(c, bmp, kind)
                         val galleryUri = MediaStudio.saveToGallery(c, bmp, prompt)
                         bmp.recycle()

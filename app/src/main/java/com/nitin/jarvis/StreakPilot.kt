@@ -33,6 +33,11 @@ object StreakPilot {
     @Volatile var activePkg: String = ""
     @Volatile var statusText: String = "Idle"
     @Volatile var playedCount: Int = 0
+    @Volatile var lastPkgSeen: String = ""
+    @Volatile var lastNodeCount: Int = 0
+    @Volatile var lastClickableCount: Int = 0
+    @Volatile var lastAiDiag: String = ""
+    @Volatile var lastMoveError: String = ""
     @Volatile private var queueKeys: ArrayDeque<String> = ArrayDeque()
     @Volatile private var startedAt: Long = 0L
     @Volatile private var lastSolvedExpr: String = ""
@@ -41,10 +46,14 @@ object StreakPilot {
     @Volatile private var lastAdvanceAt: Long = 0L
     @Volatile private var lastAiMoveAt: Long = 0L
     @Volatile private var lastScreenSig: String = ""
+    @Volatile private var lastSucceededSig: String = ""
+    @Volatile private var forceNextTick: Boolean = false
     @Volatile private var aiMoveInFlight: Boolean = false
     @Volatile private var keypadInFlight: Boolean = false
+    private val failedSigCounts: MutableMap<String, Int> = mutableMapOf()
+    private var activeAlertCb: ((String) -> Unit)? = null
 
-    private const val POLL_MS = 1200L
+    private const val POLL_MS = 850L
     private const val MAX_SESSION_MS = 12 * 60_000L
 
     val KNOWN_DUOLINGO_PKGS = listOf("com.duolingo")
@@ -60,24 +69,30 @@ object StreakPilot {
         "start", "start lesson", "start +10 xp", "start +15 xp", "start +20 xp",
         "start +25 xp", "start +30 xp", "start +40 xp", "claim xp", "keep learning",
         "continue", "continue lesson", "continue anyway", "continue to lesson",
-        "practice", "practice to earn hearts", "get started",
+        "practice", "practice to earn hearts", "get started", "keep practicing",
         "next", "check", "got it", "no thanks", "maybe later", "skip", "not now", "later",
-        "play", "play now", "begin", "start game", "daily challenge", "daily duel",
-        "start streak", "keep going", "claim", "ok", "okay", "done",
+        "play", "play now", "play again", "try again", "retry", "rematch", "new game",
+        "begin", "start game", "daily challenge", "daily duel", "skip lesson",
+        "start streak", "keep going", "claim", "ok", "okay", "done", "got it",
         "शुरू करें", "जारी रखें", "अगला", "खेलें", "आगे बढ़ें", "नहीं धन्यवाद", "चेक", "जाँचें"
     ) + SAFE_SKIP_AUDIO_LABELS
+
+    private val SAFE_PREFIX_WORDS = setOf(
+        "start", "continue", "check", "next", "claim", "practice", "play",
+        "begin", "skip", "keep", "can't", "cant", "i can't", "no thanks", "maybe later"
+    )
 
     private val BLOCKED_GAME_PROMOS = listOf(
         "try free", "free trial", "super duolingo", "duolingo max", "try super",
         "upgrade", "subscribe", "buy", "pay", "upi", "purchase", "checkout",
         "shop", "watch ad", "refill hearts", "get super", "delete", "uninstall",
-        "reset", "logout", "sign out", "terms", "₹", "$", "rs."
+        "reset", "logout", "sign out", "terms", "premium", "₹", "$", "rs."
     )
 
     private val STREAK_DONE_HINTS = listOf(
-        "lesson complete", "you earned", "streak extended", "day streak!",
+        "lesson complete", "streak extended", "day streak!",
         "keep your streak", "daily goal reached", "practice complete",
-        "game over", "match complete", "victory!", "well done!", "you won",
+        "game over", "match complete", "victory!", "you won",
         "session complete", "streak saved"
     )
 
@@ -85,6 +100,31 @@ object StreakPilot {
         val l = label.lowercase(Locale.ROOT).trim()
         if (JarvisAccessibility.isBlockedSensitiveClick(l)) return true
         return BLOCKED_GAME_PROMOS.any { l.contains(it) }
+    }
+
+    // Pure JVM-testable label normalizer & fuzzy safe-advance matcher for buttons like "START +10 XP ", "CHECK →", "Can't listen now."
+    fun normalizeLabel(raw: String): String =
+        raw.lowercase(Locale.ROOT)
+            .replace(Regex("[→➔➜►▶»✓✔!?.:,;·•|()\\[\\]{}\"“”‘’]+"), " ")
+            .replace(Regex("\\s+"), " ")
+            .trim()
+
+    fun matchesSafeLabel(candidate: String, allowedLabels: Set<String>): Boolean {
+        val c = normalizeLabel(candidate)
+        if (c.isBlank()) return false
+        if (isBlockedGamePromo(candidate) || isBlockedGamePromo(c)) return false
+        for (rawAllowed in allowedLabels) {
+            val a = normalizeLabel(rawAllowed)
+            if (a.isBlank()) continue
+            if (c == a) return true
+            if (a in SAFE_PREFIX_WORDS && (c.startsWith("$a ") || c.startsWith("$a+") || c.startsWith("$a-"))) {
+                if (!c.contains("super") && !c.contains("trial") && !c.contains("max") && !c.contains("premium")) {
+                    return true
+                }
+            }
+            if (a.contains(' ') && a.length >= 8 && c.contains(a)) return true
+        }
+        return false
     }
 
     private fun todayKey(): String = SimpleDateFormat("yyyy-MM-dd", Locale.US).format(Date())
@@ -290,14 +330,91 @@ object StreakPilot {
     fun startQueue(c: Context, apps: List<String>, alert: (String) -> Unit): String {
         val clean = apps.map { it.trim().lowercase(Locale.ROOT) }.filter { it.isNotBlank() }.distinct()
         if (clean.isEmpty()) return "!Koi app select nahi hua."
+        if (clean.size == 1 && clean[0] == "current") return attachCurrentApp(c, alert)
         stop(silent = true)
         queueKeys = ArrayDeque(clean)
         val first = queueKeys.removeFirst()
         return startSingle(c, first, alert)
     }
 
+    fun attachCurrentApp(c: Context, alert: (String) -> Unit): String {
+        val acc = JarvisAccessibility.inst
+        if (acc == null) {
+            statusText = "Accessibility OFF — Settings mein OFF→ON karein!"
+            FloatingSidebarService.refreshState()
+            return "!Auto-play ke liye Accessibility ON (ya OFF→ON) karein, phir game khol kar 'game khelo' bolein."
+        }
+        val fgPkg = acc.currentForegroundPackage()
+        if (fgPkg.isBlank() || JarvisAccessibility.isLauncherPackage(fgPkg) || fgPkg == c.packageName) {
+            statusText = "Koi game screen par nahi mila (fg=${fgPkg.ifBlank { "none" }})"
+            FloatingSidebarService.refreshState()
+            return "!Pehle game app kholo, phir 'ye game khelo' kaho (ya sidha 'Duolingo khelo' / 'Matiks khelo' kaho)."
+        }
+        val label = try {
+            val ai = c.packageManager.getApplicationInfo(fgPkg, 0)
+            c.packageManager.getApplicationLabel(ai).toString()
+        } catch (_: Exception) {
+            fgPkg.substringAfterLast('.')
+        }
+        val appKey = when {
+            fgPkg.lowercase(Locale.ROOT).contains("duolingo") -> "duolingo"
+            fgPkg.lowercase(Locale.ROOT).contains("matiks") -> "matiks"
+            else -> "current"
+        }
+        stop(silent = true)
+        return beginSession(c.applicationContext, appKey, label, fgPkg, alert, launched = false)
+    }
+
+    fun triggerStepNow(c: Context, alert: (String) -> Unit): String {
+        if (!isActive) return attachCurrentApp(c, alert)
+        lastScreenSig = ""
+        lastSucceededSig = ""
+        lastAiMoveAt = 0L
+        lastSolvedAt = 0L
+        lastAdvanceAt = 0L
+        forceNextTick = true
+        statusText = "$activeApp: abhi move try kar raha hoon…"
+        FloatingSidebarService.refreshState()
+        tickRunnable?.let {
+            h.removeCallbacks(it)
+            h.post(it)
+        }
+        return "=$activeApp par turant move try kiya!"
+    }
+
+    fun buildDebugReport(c: Context): String {
+        val appCtx = c.applicationContext
+        val prefs = appCtx.getSharedPreferences("j", Context.MODE_PRIVATE)
+        val keyLen = (prefs.getString("key", "") ?: "").filter { !it.isWhitespace() }.length
+        val acc = JarvisAccessibility.inst
+        val accSet = JarvisAccessibility.isEnabledInSettings(appCtx)
+        val overlay = android.provider.Settings.canDrawOverlays(appCtx)
+        val online = NetworkUtils.isOnline(appCtx)
+        val mode = NetworkUtils.brainMode(appCtx)
+        val liveDump = acc?.collectScreenDump(emptySet())
+        return buildString {
+            appendLine("=== SARVESH GAME DEBUG v2.9.7 ===")
+            appendLine("SDK: ${Build.VERSION.SDK_INT} | AccSetting: $accSet | AccConn: ${acc != null} | Overlay: $overlay")
+            appendLine("Online: $online | Mode: $mode | GeminiKey: ${if (keyLen > 0) "SET($keyLen chars)" else "MISSING"}")
+            appendLine("Active: $isActive | App: $activeApp ($activeKey) | TargetPkg: $activePkg")
+            appendLine("LastPkg: $lastPkgSeen | Nodes: $lastNodeCount | Clicks: $lastClickableCount | Moves: $playedCount")
+            appendLine("Status: $statusText")
+            appendLine("LastAction: ${JarvisAccessibility.lastActionDiag}")
+            appendLine("LastGesture: ${JarvisAccessibility.lastGestureDiag.ifBlank { "none" }}")
+            appendLine("LastAI: ${ScreenQa.lastGameAiError.ifBlank { lastAiDiag.ifBlank { "none" } }} | Model: ${ScreenQa.lastGameAiModel.ifBlank { "none" }}")
+            if (liveDump != null) {
+                appendLine("LivePkg: ${liveDump.pkg} | HasEdit: ${liveDump.hasEditable}")
+                appendLine("LiveLines(${liveDump.lines.size}): ${liveDump.lines.take(8).joinToString(" | ")}")
+                appendLine("LiveClicks(${liveDump.clickables.size}): ${liveDump.clickables.take(8).joinToString(" | ")}")
+            } else {
+                appendLine("LiveDump: null")
+            }
+        }.trim()
+    }
+
     fun startSingle(c: Context, appKeyRaw: String, alert: (String) -> Unit): String {
         val appKey = appKeyRaw.lowercase(Locale.ROOT).trim()
+        if (appKey == "current") return attachCurrentApp(c, alert)
         val resolved = resolvePackage(c, appKey)
         if (resolved == null) {
             statusText = "$appKey phone par installed nahi mila."
@@ -319,25 +436,47 @@ object StreakPilot {
         } catch (e: Exception) {
             return "!$label open fail: ${e.message ?: "error"}"
         }
+        return beginSession(c.applicationContext, appKey, label, pkg, alert, launched = true)
+    }
 
+    private fun beginSession(
+        appCtx: Context,
+        appKey: String,
+        label: String,
+        pkg: String,
+        alert: (String) -> Unit,
+        launched: Boolean
+    ): String {
         isActive = true
         activeKey = appKey
         activeApp = label
         activePkg = pkg
+        activeAlertCb = alert
         startedAt = System.currentTimeMillis()
         playedCount = 0
+        lastPkgSeen = ""
+        lastNodeCount = 0
+        lastClickableCount = 0
+        lastAiDiag = ""
+        lastMoveError = ""
         lastSolvedExpr = ""
         lastSolvedAt = 0L
         lastCanvasWarnAt = 0L
         lastAdvanceAt = 0L
         lastAiMoveAt = 0L
         lastScreenSig = ""
+        lastSucceededSig = ""
+        forceNextTick = false
         aiMoveInFlight = false
         keypadInFlight = false
-        statusText = "$label khul gaya — Auto-Player ON…"
+        failedSigCounts.clear()
+        statusText = if (launched) "$label khul gaya — Auto-Player ON…" else "$label se jud gaya — Auto-Player ON…"
+
+        if (android.provider.Settings.canDrawOverlays(appCtx) && !FloatingSidebarService.isRunning) {
+            FloatingSidebarService.start(appCtx)
+        }
         FloatingSidebarService.refreshState()
 
-        val appCtx = c.applicationContext
         val prefs = appCtx.getSharedPreferences("j", Context.MODE_PRIVATE)
         val autoAdvance = prefs.getBoolean("pilot_auto_advance", true)
         val autoMath = prefs.getBoolean("pilot_auto_math", true)
@@ -360,211 +499,310 @@ object StreakPilot {
                 }
                 val acc = JarvisAccessibility.inst
                 if (acc == null) {
-                    statusText = "$activeApp khula hai — AUTO-PLAY ke liye Accessibility OFF→ON karein!"
+                    statusText = "Acc OFF — Settings mein OFF→ON karein!"
                     FloatingSidebarService.refreshState()
-                    h.postDelayed(this, POLL_MS * 2)
+                    h.postDelayed(this, 1800L)
                     return
                 }
                 if (aiMoveInFlight || keypadInFlight) {
-                    h.postDelayed(this, 600L)
+                    h.postDelayed(this, 500L)
                     return
                 }
 
-                val dump = acc.collectScreenDump(setOf(activePkg))
-                if (dump != null && dump.pkg == activePkg) {
-                    val lines = dump.lines
-                    val options = dump.clickables
-                    val low = lines.joinToString(" ").lowercase(Locale.ROOT)
-                    val screenSig = (lines.take(8).joinToString("|") + "||" + options.take(8).joinToString("|")).hashCode().toString()
-
-                    // 1. Detect lesson / match completion & increment streak!
-                    if (STREAK_DONE_HINTS.any { low.contains(it) } && (now - startedAt > 7000L)) {
-                        val cnt = markDoneToday(appCtx, activeKey)
-                        val doneMsg = "Badhai! $activeApp complete ($playedCount moves) — Streak: $cnt din!"
-                        statusText = doneMsg
-                        Tasks.notify(appCtx, "$activeApp Streak Done ($cnt d)", doneMsg)
-                        alert(doneMsg)
-                        if (queueKeys.isNotEmpty()) {
-                            val nextApp = queueKeys.removeFirst()
-                            h.postDelayed({ startSingle(appCtx, nextApp, alert) }, 2200L)
-                            return
+                // Prefer target package, but fall back to foreground non-system app so package variants/WebViews NEVER silently drop ticks!
+                var dump = acc.collectScreenDump(setOf(activePkg))
+                if (dump == null || (dump.lines.isEmpty() && dump.clickables.isEmpty())) {
+                    val fgDump = acc.collectScreenDump(emptySet())
+                    if (fgDump != null &&
+                        fgDump.pkg != appCtx.packageName &&
+                        !JarvisAccessibility.isLauncherPackage(fgDump.pkg) &&
+                        !JarvisAccessibility.isIgnoredOverlayPackage(fgDump.pkg, appCtx.packageName)) {
+                        dump = fgDump
+                        val fgLow = fgDump.pkg.lowercase(Locale.ROOT)
+                        if (activeKey == "current" || fgLow.contains("matiks") || fgLow.contains("duolingo")) {
+                            activePkg = fgDump.pkg
                         }
-                        stop(silent = true)
-                        statusText = doneMsg
-                        FloatingSidebarService.refreshState()
+                    }
+                }
+
+                if (dump == null) {
+                    val fg = acc.currentForegroundPackage().ifBlank { "none" }
+                    statusText = "Wait $activeApp screen (fg=$fg)"
+                    FloatingSidebarService.refreshState()
+                    h.postDelayed(this, POLL_MS)
+                    return
+                }
+
+                val targetPkgs = setOf(dump.pkg)
+                lastPkgSeen = dump.pkg
+                lastNodeCount = dump.lines.size
+                lastClickableCount = dump.clickables.size
+                val lines = dump.lines
+                val options = dump.clickables
+                val low = lines.joinToString(" ").lowercase(Locale.ROOT)
+                val screenSig = (dump.pkg + "||" + lines.take(10).joinToString("|") + "||" + options.take(10).joinToString("|")).hashCode().toString()
+                val isForce = forceNextTick
+                forceNextTick = false
+
+                // 1. Detect lesson / match completion & increment streak (skip early popups)
+                if (STREAK_DONE_HINTS.any { low.contains(it) } && (now - startedAt > 9000L)) {
+                    val doneKey = if (activeKey == "current") dump.pkg else activeKey
+                    val cnt = markDoneToday(appCtx, doneKey)
+                    val doneMsg = "Badhai! $activeApp complete ($playedCount moves) — Streak: $cnt din!"
+                    statusText = doneMsg
+                    Tasks.notify(appCtx, "$activeApp Streak Done ($cnt d)", doneMsg)
+                    alert(doneMsg)
+                    if (queueKeys.isNotEmpty()) {
+                        val nextApp = queueKeys.removeFirst()
+                        h.postDelayed({ startSingle(appCtx, nextApp, alert) }, 2200L)
                         return
                     }
+                    stop(silent = true)
+                    statusText = doneMsg
+                    FloatingSidebarService.refreshState()
+                    return
+                }
 
-                    // 2. Skip listening/speaking prompts immediately in Duolingo so quiz keeps rolling hands-free!
-                    if (activeKey == "duolingo" && autoAdvance) {
-                        val skipped = acc.clickSafeButtonFiltered(SAFE_SKIP_AUDIO_LABELS, setOf(activePkg), ::isBlockedGamePromo)
-                        if (skipped) {
-                            lastAdvanceAt = now
-                            statusText = "Duolingo: audio/speak skip karke aage badhaya…"
-                            FloatingSidebarService.refreshState()
-                            h.postDelayed(this, 900L)
-                            return
-                        }
+                // 2. Skip listening/speaking prompts immediately in Duolingo so quiz keeps rolling hands-free!
+                if ((activeKey == "duolingo" || dump.pkg.contains("duolingo")) && autoAdvance) {
+                    val skipped = acc.clickSafeButtonFiltered(SAFE_SKIP_AUDIO_LABELS, targetPkgs, ::isBlockedGamePromo, preferGesture = true)
+                    if (skipped) {
+                        lastAdvanceAt = now
+                        lastSucceededSig = screenSig
+                        statusText = "Duo: audio/speak skip → next"
+                        FloatingSidebarService.refreshState()
+                        h.postDelayed(this, 850L)
+                        return
                     }
+                }
 
-                    // 3. Offline math solver (Matiks & Duolingo Math!) — taps option button OR keypad digits!
-                    if (autoMath && (activeKey == "matiks" || activeKey == "duolingo" || low.contains("matiks"))) {
-                        val solved = extractAndSolveMath(lines)
-                        if (solved != null && (solved.expression != lastSolvedExpr || now - lastSolvedAt > 1800L)) {
-                            lastSolvedExpr = solved.expression
-                            lastSolvedAt = now
-                            if (acc.tapGameOption(solved.answerText, setOf(activePkg), ::isBlockedGamePromo)) {
-                                playedCount++
-                                statusText = "$activeApp #$playedCount: ${solved.expression} = ${solved.answerText} (tapped)"
-                                FloatingSidebarService.refreshState()
-                                h.postDelayed({
-                                    acc.clickSafeButtonFiltered(setOf("check", "next", "continue", "जाँचें"), setOf(activePkg), ::isBlockedGamePromo)
-                                }, 320L)
-                                h.postDelayed(this, 700L)
-                                return
-                            } else {
-                                // Fallback: try numeric keypad sequence (0..9 + Enter/OK)
-                                keypadInFlight = true
-                                acc.tapKeypadSequence(solved.answerText, setOf(activePkg), ::isBlockedGamePromo) { ok ->
-                                    keypadInFlight = false
-                                    if (ok) {
-                                        playedCount++
-                                        statusText = "$activeApp #$playedCount: ${solved.expression} = ${solved.answerText} (keypad)"
-                                    } else {
-                                        statusText = "$activeApp hint: ${solved.expression} = ${solved.answerText}"
-                                        alert("${solved.expression} barabar ${solved.answerText}")
-                                    }
-                                    FloatingSidebarService.refreshState()
-                                }
-                                h.postDelayed(this, 900L)
-                                return
-                            }
-                        }
-                    }
-
-                    // 4. Offline Duolingo vocab MCQ solver (works without API key!)
-                    if (activeKey == "duolingo" && options.isNotEmpty() && screenSig != lastScreenSig) {
-                        val quizAns = ScreenQa.solveOfflineQuiz(lines, options)
-                        if (quizAns != null && acc.tapGameOption(quizAns, setOf(activePkg), ::isBlockedGamePromo)) {
-                            lastScreenSig = screenSig
+                // 3. Offline math solver (Matiks, Duolingo Math, or any open math quiz!) — real gesture taps + keypad!
+                if (autoMath && (activeKey == "matiks" || activeKey == "duolingo" || activeKey == "current" || low.contains("matiks"))) {
+                    val solved = extractAndSolveMath(lines)
+                    if (solved != null && (isForce || solved.expression != lastSolvedExpr || now - lastSolvedAt > 1400L)) {
+                        lastSolvedExpr = solved.expression
+                        lastSolvedAt = now
+                        if (acc.tapGameOption(solved.answerText, targetPkgs, ::isBlockedGamePromo, preferGesture = true)) {
                             playedCount++
-                            statusText = "Duolingo #$playedCount: tapped '$quizAns'"
+                            lastSucceededSig = screenSig
+                            statusText = "#$playedCount: ${solved.expression} = ${solved.answerText} (tap)"
                             FloatingSidebarService.refreshState()
                             h.postDelayed({
-                                acc.clickSafeButtonFiltered(setOf("check", "continue", "next", "चेक", "जाँचें"), setOf(activePkg), ::isBlockedGamePromo)
-                            }, 350L)
-                            h.postDelayed(this, 950L)
+                                acc.clickSafeButtonFiltered(setOf("check", "next", "continue", "जाँचें"), targetPkgs, ::isBlockedGamePromo, preferGesture = true)
+                            }, 320L)
+                            h.postDelayed(this, 650L)
+                            return
+                        } else {
+                            keypadInFlight = true
+                            acc.tapKeypadSequence(solved.answerText, targetPkgs, ::isBlockedGamePromo) { ok ->
+                                keypadInFlight = false
+                                if (ok) {
+                                    playedCount++
+                                    lastSucceededSig = screenSig
+                                    statusText = "#$playedCount: ${solved.expression} = ${solved.answerText} (keys)"
+                                } else {
+                                    failedSigCounts[screenSig] = (failedSigCounts[screenSig] ?: 0) + 1
+                                    statusText = "Math ${solved.expression}=${solved.answerText} (tap miss→AI)"
+                                }
+                                FloatingSidebarService.refreshState()
+                            }
+                            h.postDelayed(this, 850L)
                             return
                         }
                     }
+                }
 
-                    // 5. Online Gemini Auto-Player (plays FULL Duolingo word-bank/MCQ/typing & canvas Matiks games!)
-                    val apiKey = (prefs.getString("key", "") ?: "").filter { !it.isWhitespace() }
-                    val canUseAi = NetworkUtils.brainMode(appCtx) != NetworkUtils.MODE_OFFLINE &&
-                        NetworkUtils.isOnline(appCtx) && apiKey.isNotBlank()
-                    val isQuizScreen = lines.size >= 3 || options.isNotEmpty() || dump.hasEditable
-                    val isCanvasScreen = lines.size <= 3 && (activeKey == "matiks" || activeKey == "duolingo")
-
-                    if (canUseAi && (screenSig != lastScreenSig || now - lastAiMoveAt > 6500L) && (isQuizScreen || (isCanvasScreen && Build.VERSION.SDK_INT >= 30))) {
-                        aiMoveInFlight = true
-                        lastAiMoveAt = now
-                        lastScreenSig = screenSig
-                        val targetPkgCopy = activePkg
-                        val appLabelCopy = activeApp
-
-                        fun runMoveWithBitmap(bmp: android.graphics.Bitmap?) {
-                            Thread {
-                                val move = try {
-                                    ScreenQa.askGeminiGameMove(apiKey, appLabelCopy, lines, options, bmp)
-                                } finally {
-                                    bmp?.recycle()
-                                }
-                                h.post {
-                                    aiMoveInFlight = false
-                                    if (!isActive || move == null) return@post
-                                    when (move.action) {
-                                        "type" -> {
-                                            if (move.typeText.isNotBlank() && acc.typeGameAnswer(move.typeText, setOf(targetPkgCopy), true, ::isBlockedGamePromo)) {
-                                                playedCount++
-                                                statusText = "$appLabelCopy #$playedCount: typed '${move.typeText}'"
-                                            }
-                                        }
-                                        "tap" -> {
-                                            executeTapSequence(acc, move.targets, targetPkgCopy, appLabelCopy)
-                                        }
-                                    }
-                                    FloatingSidebarService.refreshState()
-                                }
-                            }.start()
-                        }
-
-                        if (isCanvasScreen && Build.VERSION.SDK_INT >= 30) {
-                            acc.captureScreenBitmap { bmp -> runMoveWithBitmap(bmp) }
-                        } else {
-                            runMoveWithBitmap(null)
-                        }
-                        h.postDelayed(this, 1600L)
+                // 4. Offline Duolingo / vocab MCQ solver (works without API key!)
+                if ((activeKey == "duolingo" || activeKey == "current") && options.isNotEmpty() && (isForce || screenSig != lastSucceededSig)) {
+                    val quizAns = ScreenQa.solveOfflineQuiz(lines, options)
+                    if (quizAns != null && acc.tapGameOption(quizAns, targetPkgs, ::isBlockedGamePromo, preferGesture = true)) {
+                        lastSucceededSig = screenSig
+                        playedCount++
+                        statusText = "#$playedCount: vocab tap '$quizAns'"
+                        FloatingSidebarService.refreshState()
+                        h.postDelayed({
+                            acc.clickSafeButtonFiltered(setOf("check", "continue", "next", "चेक", "जाँचें"), targetPkgs, ::isBlockedGamePromo, preferGesture = true)
+                        }, 350L)
+                        h.postDelayed(this, 850L)
                         return
                     }
-
-                    // 6. Safe menu advance (Start / Continue / Practice / Check / Next — skips Super/Max/Trial/Buy/Ads!)
-                    if (autoAdvance && now - lastAdvanceAt > 1400L) {
-                        val clicked = acc.clickSafeButtonFiltered(SAFE_ADVANCE_LABELS, setOf(activePkg), ::isBlockedGamePromo)
-                        if (clicked) {
-                            lastAdvanceAt = now
-                            statusText = "$activeApp: next/start daba kar aage badhaya ($playedCount Qs)"
-                            FloatingSidebarService.refreshState()
-                            h.postDelayed(this, POLL_MS)
-                            return
-                        }
-                    }
-
-                    // 7. Honest canvas notice when offline on non-text Canvas/WebGL games
-                    if (isCanvasScreen && !canUseAi && now - startedAt > 9000L && now - lastCanvasWarnAt > 60_000L) {
-                        lastCanvasWarnAt = now
-                        statusText = "$activeApp canvas mode — Gemini key (online) se visual auto-play chalega."
-                        alert("$activeApp ka screen text read nahi ho raha (canvas game). Online Gemini API key dalne se screenshot dekhkar khel sakta hoon, ya aap play karo main streak track kar raha hoon.")
-                    }
-                    FloatingSidebarService.refreshState()
                 }
+
+                // 5. Online Gemini + Vision Auto-Player (plays Duolingo word-bank/MCQ/typing, Matiks & Canvas games via tap_xy!)
+                val apiKey = (prefs.getString("key", "") ?: "").filter { !it.isWhitespace() }
+                val canUseAi = NetworkUtils.brainMode(appCtx) != NetworkUtils.MODE_OFFLINE &&
+                    NetworkUtils.isOnline(appCtx) && apiKey.isNotBlank()
+                val retryCoolOk = isForce ||
+                    (screenSig != lastScreenSig && now - lastAiMoveAt > 1200L) ||
+                    (screenSig != lastSucceededSig && now - lastAiMoveAt > 2800L) ||
+                    (now - lastAiMoveAt > 6500L)
+                val failCount = failedSigCounts[screenSig] ?: 0
+                val needScreenshot = Build.VERSION.SDK_INT >= 30 && (lines.size <= 6 || options.size <= 2 || failCount > 0 || isForce)
+                val canQueryScreen = lines.size >= 2 || options.isNotEmpty() || dump.hasEditable || needScreenshot
+
+                if (canUseAi && retryCoolOk && canQueryScreen) {
+                    aiMoveInFlight = true
+                    lastAiMoveAt = now
+                    lastScreenSig = screenSig
+                    val targetPkgCopy = dump.pkg
+                    val appLabelCopy = activeApp
+                    statusText = if (needScreenshot) "Vision AI dekh raha hai…" else "AI move soch raha hai…"
+                    FloatingSidebarService.refreshState()
+
+                    fun runMoveWithBitmap(bmp: android.graphics.Bitmap?) {
+                        Thread {
+                            val move = try {
+                                ScreenQa.askGeminiGameMove(apiKey, appLabelCopy, lines, options, bmp)
+                            } finally {
+                                bmp?.recycle()
+                            }
+                            h.post {
+                                aiMoveInFlight = false
+                                lastAiDiag = ScreenQa.lastGameAiError
+                                if (!isActive) return@post
+                                if (move == null) {
+                                    lastMoveError = ScreenQa.lastGameAiError
+                                    statusText = "AI err: ${ScreenQa.lastGameAiError.take(36)}"
+                                    FloatingSidebarService.refreshState()
+                                    return@post
+                                }
+                                when (move.action) {
+                                    "type" -> {
+                                        if (move.typeText.isNotBlank() && acc.typeGameAnswer(move.typeText, setOf(targetPkgCopy), true, ::isBlockedGamePromo)) {
+                                            playedCount++
+                                            lastSucceededSig = screenSig
+                                            statusText = "#$playedCount: typed '${move.typeText}'"
+                                        } else {
+                                            failedSigCounts[screenSig] = (failedSigCounts[screenSig] ?: 0) + 1
+                                            statusText = "Type miss → Vision retry"
+                                        }
+                                    }
+                                    "tap_xy" -> {
+                                        if (move.tapX >= 0 && move.tapY >= 0 && acc.tapNormalizedPoint(move.tapX, move.tapY)) {
+                                            playedCount++
+                                            lastSucceededSig = screenSig
+                                            statusText = "#$playedCount: Vision (${move.tapX},${move.tapY})"
+                                        } else {
+                                            failedSigCounts[screenSig] = (failedSigCounts[screenSig] ?: 0) + 1
+                                            statusText = "Vision tap failed"
+                                        }
+                                    }
+                                    "tap" -> {
+                                        executeTapSequence(acc, move, screenSig, setOf(targetPkgCopy))
+                                    }
+                                    else -> {
+                                        statusText = "AI wait: ${move.reason.ifBlank { "loading" }.take(28)}"
+                                    }
+                                }
+                                FloatingSidebarService.refreshState()
+                            }
+                        }.start()
+                    }
+
+                    if (needScreenshot && Build.VERSION.SDK_INT >= 30) {
+                        acc.captureScreenBitmap { bmp -> runMoveWithBitmap(bmp) }
+                    } else {
+                        runMoveWithBitmap(null)
+                    }
+                    h.postDelayed(this, 1300L)
+                    return
+                }
+
+                // 6. Safe menu advance (Start / Continue / Practice / Check / Next — fuzzy + gesture tap, skips Super/Max/Trial/Buy/Ads!)
+                if (autoAdvance && (isForce || now - lastAdvanceAt > 1200L)) {
+                    val clicked = acc.clickSafeButtonFiltered(SAFE_ADVANCE_LABELS, targetPkgs, ::isBlockedGamePromo, preferGesture = true)
+                    if (clicked) {
+                        lastAdvanceAt = now
+                        statusText = "Next/Start (${lines.size} nodes)"
+                        FloatingSidebarService.refreshState()
+                        h.postDelayed(this, POLL_MS)
+                        return
+                    }
+                }
+
+                // 7. Honest live diagnostic message so user NEVER wonders why it paused!
+                if (!canUseAi && lines.size <= 3) {
+                    statusText = "Canvas (${lines.size}n) — Gemini key dalo"
+                    if (now - startedAt > 9000L && now - lastCanvasWarnAt > 60_000L) {
+                        lastCanvasWarnAt = now
+                        alert("$activeApp mein sirf ${lines.size} text node mile (Canvas/Image screen). Offline mode mein sirf readable math/vocab chalta hai — full game khelne ke liye Settings mein Gemini API key dalkar Auto/Online rakho.")
+                    }
+                } else if (!canUseAi && apiKey.isBlank() && screenSig != lastSucceededSig) {
+                    statusText = "Offline (${lines.size}n/${options.size}c) — AI key missing"
+                } else if (!canUseAi && !NetworkUtils.isOnline(appCtx)) {
+                    statusText = "No net (${lines.size}n) — offline solver"
+                } else if (lastMoveError.isNotBlank() && canUseAi) {
+                    statusText = "Retry: ${lastMoveError.take(36)}"
+                } else {
+                    statusText = "Scan ${lines.size}n/${options.size}c (#$playedCount)"
+                }
+                FloatingSidebarService.refreshState()
                 h.postDelayed(this, POLL_MS)
             }
         }
         tickRunnable = r
-        h.postDelayed(r, 1100L)
+        h.postDelayed(r, if (launched) 1100L else 300L)
 
         val apiKey = (prefs.getString("key", "") ?: "").filter { !it.isWhitespace() }
         val aiReady = NetworkUtils.isOnline(appCtx) && apiKey.isNotBlank() && NetworkUtils.brainMode(appCtx) != NetworkUtils.MODE_OFFLINE
         val modeNote = when {
             JarvisAccessibility.inst == null -> " Auto-play ke liye Accessibility ON (OFF→ON) karein."
-            aiReady -> " Full AI Auto-Player ON (questions solve + CHECK + CONTINUE)!"
-            else -> " Offline Auto-Player ON (Matiks math + keypad + Duo starter vocab + safe skip). Full Duo translations ke liye Gemini key add karein."
+            aiReady -> " Full AI + Vision Auto-Player ON (real touch + tap_xy + CHECK/CONTINUE)!"
+            else -> " Offline Auto-Player ON (math + keypad + starter vocab + fuzzy Start/Next). Full Duo/Canvas ke liye Gemini key add karein."
         }
         val queueNote = if (queueKeys.isNotEmpty()) " (Next: ${queueKeys.joinToString(", ")})" else ""
-        return "=$label khol diya hai — StreakPilot Auto-Player chal raha hai!$queueNote$modeNote"
+        val verb = if (launched) "khol diya hai" else "se connect ho gaya"
+        return "=$label $verb — StreakPilot v2.9.7 chal raha hai!$queueNote$modeNote"
     }
 
-    private fun executeTapSequence(acc: JarvisAccessibility, targets: List<String>, targetPkg: String, appLabel: String) {
-        if (targets.isEmpty()) return
+    private fun executeTapSequence(
+        acc: JarvisAccessibility,
+        move: ScreenQa.GameMove,
+        screenSig: String,
+        targetPkgs: Set<String>
+    ) {
+        val targets = move.targets
+        if (targets.isEmpty()) {
+            if (move.tapX >= 0 && move.tapY >= 0 && acc.tapNormalizedPoint(move.tapX, move.tapY)) {
+                playedCount++
+                lastSucceededSig = screenSig
+                statusText = "#$playedCount: Vision (${move.tapX},${move.tapY})"
+            } else {
+                failedSigCounts[screenSig] = (failedSigCounts[screenSig] ?: 0) + 1
+                statusText = "AI empty tap → Vision retry"
+            }
+            return
+        }
         var idx = 0
         var tappedAny = false
         fun step() {
             if (!isActive || idx >= targets.size) {
                 if (tappedAny) {
                     playedCount++
-                    statusText = "$appLabel #$playedCount: played (${targets.take(3).joinToString(" ")})"
+                    lastSucceededSig = screenSig
+                    statusText = "#$playedCount: '${targets.take(2).joinToString(" ")}'"
+                    FloatingSidebarService.refreshState()
                     h.postDelayed({
-                        acc.clickSafeButtonFiltered(setOf("check", "continue", "next", "जाँचें", "चेक"), setOf(targetPkg), ::isBlockedGamePromo)
+                        acc.clickSafeButtonFiltered(setOf("check", "continue", "next", "जाँचें", "चेक"), targetPkgs, ::isBlockedGamePromo, preferGesture = true)
                     }, 350L)
+                } else if (move.tapX >= 0 && move.tapY >= 0 && acc.tapNormalizedPoint(move.tapX, move.tapY)) {
+                    playedCount++
+                    lastSucceededSig = screenSig
+                    statusText = "#$playedCount: Vision fallback (${move.tapX},${move.tapY})"
+                    FloatingSidebarService.refreshState()
+                } else {
+                    failedSigCounts[screenSig] = (failedSigCounts[screenSig] ?: 0) + 1
+                    statusText = "Label miss '${targets.first().take(16)}' → Vision"
+                    FloatingSidebarService.refreshState()
                 }
                 return
             }
             val tgt = targets[idx]
-            if (!isBlockedGamePromo(tgt) && acc.tapGameOption(tgt, setOf(targetPkg), ::isBlockedGamePromo)) {
+            if (!isBlockedGamePromo(tgt) && acc.tapGameOption(tgt, targetPkgs, ::isBlockedGamePromo, preferGesture = true)) {
                 tappedAny = true
             }
             idx++
-            h.postDelayed({ step() }, 210L)
+            h.postDelayed({ step() }, 220L)
         }
         step()
     }
@@ -575,13 +813,15 @@ object StreakPilot {
         isActive = false
         aiMoveInFlight = false
         keypadInFlight = false
+        forceNextTick = false
+        activeAlertCb = null
         val oldApp = activeApp
         activeKey = ""
         activeApp = ""
         activePkg = ""
         queueKeys.clear()
         if (!silent) {
-            statusText = if (oldApp.isNotBlank()) "$oldApp Auto-Player band kar diya ($playedCount moves)." else "Idle"
+            statusText = if (oldApp.isNotBlank()) "$oldApp Auto-Player band ($playedCount moves)." else "Idle"
         }
         FloatingSidebarService.refreshState()
     }

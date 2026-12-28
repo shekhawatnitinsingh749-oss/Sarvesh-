@@ -292,13 +292,15 @@ Sirf JSON return karo: {"say":"seedha 1-2 line ka jawab","detail":"poora explana
                 parts.put(JSONObject().put("inlineData", JSONObject().put("mimeType", "image/jpeg").put("data", b64)))
             } catch (_: Exception) {}
         }
-        val body = JSONObject()
+        val bodyBase = JSONObject()
             .put("systemInstruction", JSONObject().put("parts", JSONArray().put(JSONObject().put("text", sys))))
             .put("contents", JSONArray().put(JSONObject().put("parts", parts)))
-            .put("generationConfig", JSONObject().put("responseMimeType", "application/json").put("maxOutputTokens", 380))
 
-        for (model in listOf("gemini-2.5-flash-lite", "gemini-2.5-flash")) {
+        for (model in listOf("gemini-2.5-flash-lite", "gemini-2.5-flash", "gemini-flash-latest")) {
             try {
+                val gc = JSONObject().put("responseMimeType", "application/json").put("maxOutputTokens", 480)
+                if (model.startsWith("gemini-2.5-flash")) gc.put("thinkingConfig", JSONObject().put("thinkingBudget", 0))
+                val body = JSONObject(bodyBase.toString()).put("generationConfig", gc)
                 val conn = URL("https://generativelanguage.googleapis.com/v1beta/models/$model:generateContent")
                     .openConnection() as HttpURLConnection
                 conn.requestMethod = "POST"; conn.doOutput = true
@@ -326,8 +328,57 @@ Sirf JSON return karo: {"say":"seedha 1-2 line ka jawab","detail":"poora explana
         return null
     }
 
-    // Gemini-backed Duolingo / Quiz Game Solver (returns list of exact buttons to tap, or text to type)
-    data class GameMove(val action: String, val targets: List<String> = emptyList(), val typeText: String = "", val reason: String = "")
+    // Diagnostic fields for StreakPilot live HUD (never store secrets/keys!)
+    @Volatile var lastGameAiError: String = ""
+    @Volatile var lastGameAiModel: String = ""
+
+    // Gemini-backed Duolingo / Matiks / Canvas Game Solver
+    // Supports text-label taps, multi-word bank sequences, typing, AND Vision tap_xy (0..1000 normalized screen coordinates!)
+    data class GameMove(
+        val action: String,
+        val targets: List<String> = emptyList(),
+        val typeText: String = "",
+        val reason: String = "",
+        val tapX: Int = -1,
+        val tapY: Int = -1
+    )
+
+    // Pure JVM-testable parser for Gemini game move JSON (handles markdown fences & tap_xy 0..1000 or 0..1 normalization)
+    fun parseGameMoveJson(rawTxt: String): GameMove? {
+        val cleaned = rawTxt.replace("```json", "", ignoreCase = true).replace("```", "").trim()
+        val s = cleaned.indexOf('{')
+        val e = cleaned.lastIndexOf('}')
+        if (s < 0 || e <= s) return null
+        return try {
+            val obj = JSONObject(cleaned.substring(s, e + 1))
+            var action = obj.optString("action", "wait").lowercase(Locale.ROOT).trim()
+            val arr = obj.optJSONArray("targets")
+            val tgts = ArrayList<String>()
+            if (arr != null) for (i in 0 until arr.length()) {
+                val item = arr.optString(i).trim()
+                if (item.isNotBlank() && !isSensitiveTap(item)) tgts.add(item)
+            }
+            var tx = -1
+            var ty = -1
+            val xyArr = obj.optJSONArray("tap_xy")
+            if (xyArr != null && xyArr.length() >= 2) {
+                val rx = xyArr.optDouble(0, Double.NaN)
+                val ry = xyArr.optDouble(1, Double.NaN)
+                if (rx.isFinite() && ry.isFinite() && rx >= 0.0 && ry >= 0.0) {
+                    val nx = if (rx <= 1.0 && ry <= 1.0 && (rx > 0.0 || ry > 0.0)) (rx * 1000.0).toInt() else rx.toInt()
+                    val ny = if (rx <= 1.0 && ry <= 1.0 && (rx > 0.0 || ry > 0.0)) (ry * 1000.0).toInt() else ry.toInt()
+                    tx = nx.coerceIn(5, 995)
+                    ty = ny.coerceIn(5, 995)
+                }
+            }
+            if (action == "tap" && tgts.isEmpty() && tx >= 0 && ty >= 0) {
+                action = "tap_xy"
+            }
+            GameMove(action, tgts, obj.optString("text").trim(), obj.optString("reason").trim(), tx, ty)
+        } catch (_: Exception) {
+            null
+        }
+    }
 
     fun askGeminiGameMove(
         key: String,
@@ -336,23 +387,24 @@ Sirf JSON return karo: {"say":"seedha 1-2 line ka jawab","detail":"poora explana
         options: List<String>,
         screenshotBmp: Bitmap?
     ): GameMove? {
-        val prompt = """You are playing $appLabel (a language or math quiz app) on Android.
-Read the visible text and clickable options (and screenshot if provided).
-Choose the SINGLE NEXT SAFE MOVE to solve the quiz question accurately.
+        val hasImg = screenshotBmp != null
+        val prompt = """You are playing $appLabel (a language, math, puzzle, or quiz game) on Android.
+Read the visible text and clickable options${if (hasImg) " AND inspect the attached screenshot carefully" else ""}.
+Choose the SINGLE NEXT SAFE MOVE to play and advance the game accurately.
 Rules:
-- NEVER click Buy, Super, Max, Free Trial, Upgrade, Shop, Subscribe, Watch Ad, Pay, UPI, or Delete.
+- NEVER tap Buy, Super, Max, Free Trial, Upgrade, Shop, Subscribe, Watch Ad, Pay, UPI, Premium, or Delete.
 - If it is a listening or speaking exercise ("listen", "speak this"), return {"action":"tap","targets":["Can't listen now"]} or "Can't speak now".
 - If there is a word-bank sentence translation, return {"action":"tap","targets":["word1","word2",...]} in EXACT order matching clickable options verbatim.
-- If it is a multiple choice / pair match, return {"action":"tap","targets":["exact option text"]}.
-- If an answer is already selected and CHECK/CONTINUE/NEXT is ready, return {"action":"tap","targets":["CHECK"]} or ["CONTINUE"].
+- If it is a multiple choice / math / pair match with a readable clickable label, return {"action":"tap","targets":["exact option text"]}.
+- If an answer is already selected and CHECK / CONTINUE / NEXT / START is ready, return {"action":"tap","targets":["CHECK"]} or ["CONTINUE"] or ["START"].
 - If it requires typing into a text box, return {"action":"type","text":"answer"}.
-- Return ONLY JSON: {"action":"tap|type|wait","targets":[...],"text":"","reason":"short note"}
+${if (hasImg) "- IMPORTANT FOR CANVAS/IMAGE/CUSTOM BUTTONS: If clickable labels are missing OR unreliable, return {\"action\":\"tap_xy\",\"tap_xy\":[x,y],\"reason\":\"...\"} where x=0..1000 (left to right) and y=0..1000 (top to bottom) pointing to the exact center of the right answer/button on the screenshot!\n" else ""}- Return ONLY valid JSON: {"action":"tap|tap_xy|type|wait","targets":[],"text":"","tap_xy":null,"reason":"short note"}
 
 Visible text:
-${lines.take(40).joinToString("\n")}
+${lines.take(45).joinToString("\n")}
 
 Clickable labels:
-${options.take(35).joinToString(" | ")}"""
+${options.take(40).joinToString(" | ")}"""
 
         val parts = JSONArray().put(JSONObject().put("text", prompt))
         if (screenshotBmp != null) {
@@ -363,16 +415,18 @@ ${options.take(35).joinToString(" | ")}"""
                 parts.put(JSONObject().put("inlineData", JSONObject().put("mimeType", "image/jpeg").put("data", b64)))
             } catch (_: Exception) {}
         }
-        val body = JSONObject()
-            .put("contents", JSONArray().put(JSONObject().put("parts", parts)))
-            .put("generationConfig", JSONObject().put("responseMimeType", "application/json").put("maxOutputTokens", 220))
+        val bodyBase = JSONObject().put("contents", JSONArray().put(JSONObject().put("parts", parts)))
 
-        for (model in listOf("gemini-2.5-flash-lite", "gemini-2.5-flash")) {
+        var lastErr = "No Gemini response"
+        for (model in listOf("gemini-2.5-flash-lite", "gemini-2.5-flash", "gemini-flash-latest")) {
             try {
+                val gc = JSONObject().put("responseMimeType", "application/json").put("maxOutputTokens", 420)
+                if (model.startsWith("gemini-2.5-flash")) gc.put("thinkingConfig", JSONObject().put("thinkingBudget", 0))
+                val body = JSONObject(bodyBase.toString()).put("generationConfig", gc)
                 val conn = URL("https://generativelanguage.googleapis.com/v1beta/models/$model:generateContent")
                     .openConnection() as HttpURLConnection
                 conn.requestMethod = "POST"; conn.doOutput = true
-                conn.connectTimeout = 4500; conn.readTimeout = 9000
+                conn.connectTimeout = 4500; conn.readTimeout = 10000
                 conn.setRequestProperty("x-goog-api-key", key)
                 conn.setRequestProperty("content-type", "application/json")
                 conn.outputStream.use { it.write(body.toString().toByteArray()) }
@@ -382,21 +436,27 @@ ${options.take(35).joinToString(" | ")}"""
                 if (code in 200..299) {
                     val txt = JSONObject(resp).optJSONArray("candidates")?.optJSONObject(0)
                         ?.optJSONObject("content")?.optJSONArray("parts")?.optJSONObject(0)?.optString("text")?.trim().orEmpty()
-                    val s = txt.indexOf('{'); val e = txt.lastIndexOf('}')
-                    if (s >= 0 && e > s) {
-                        val obj = JSONObject(txt.substring(s, e + 1))
-                        val action = obj.optString("action", "wait").lowercase(Locale.ROOT)
-                        val arr = obj.optJSONArray("targets")
-                        val tgts = ArrayList<String>()
-                        if (arr != null) for (i in 0 until arr.length()) {
-                            val item = arr.optString(i).trim()
-                            if (item.isNotBlank() && !isSensitiveTap(item)) tgts.add(item)
-                        }
-                        return GameMove(action, tgts, obj.optString("text").trim(), obj.optString("reason").trim())
+                    val parsed = parseGameMoveJson(txt)
+                    if (parsed != null) {
+                        lastGameAiModel = model
+                        lastGameAiError = "OK ($model)"
+                        return parsed
+                    }
+                    lastErr = "Bad JSON ($model)"
+                } else {
+                    lastErr = when (code) {
+                        400 -> "HTTP 400 (API key/req invalid)"
+                        403 -> "HTTP 403 (API key restricted)"
+                        404 -> "HTTP 404 ($model unavailable)"
+                        429 -> "HTTP 429 (quota/rate limit)"
+                        else -> "HTTP $code ($model)"
                     }
                 }
-            } catch (_: Exception) {}
+            } catch (e: Exception) {
+                lastErr = "Net err: ${(e.message ?: e.javaClass.simpleName).take(32)}"
+            }
         }
+        lastGameAiError = lastErr
         return null
     }
 }

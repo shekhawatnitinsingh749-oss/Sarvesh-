@@ -632,5 +632,74 @@ class OfflineEngineTest {
         assertNull(AntiTheftGuard.parseRemoteSmsCommand("+919999999999", "9876543210", "SARVESH LOCATE", "SARVESH"))
         assertNull(AntiTheftGuard.parseRemoteSmsCommand("+919876543210", "9876543210", "hello bhai", "SARVESH"))
     }
-}
 
+    @Test
+    fun v297RealDeviceGameAutoPlayerFixes() {
+        Pending.draft = null
+        Pending.action = null
+        ContextTracker.clear()
+
+        // 1. Fuzzy safe-advance label matching (handles XP tags, arrows, punctuation, while blocking Super/Trial/Buy!)
+        val labels = setOf("start", "continue", "check", "can't listen now", "play again", "next")
+        assertTrue(StreakPilot.matchesSafeLabel("START +10 XP ", labels))
+        assertTrue(StreakPilot.matchesSafeLabel("Start · Lesson 2", labels))
+        assertTrue(StreakPilot.matchesSafeLabel("CHECK →", labels))
+        assertTrue(StreakPilot.matchesSafeLabel("CONTINUE TO LESSON!", labels))
+        assertTrue(StreakPilot.matchesSafeLabel("I can't listen now.", labels))
+        assertTrue(StreakPilot.matchesSafeLabel("Play Again!", labels))
+        assertFalse(StreakPilot.matchesSafeLabel("Try Super Duolingo +15 XP", labels))
+        assertFalse(StreakPilot.matchesSafeLabel("Start Free Trial", labels))
+        assertFalse(StreakPilot.matchesSafeLabel("Buy 500 Gems ₹199", labels))
+        assertFalse(StreakPilot.matchesSafeLabel("Continue with Super", labels))
+        assertFalse(StreakPilot.matchesSafeLabel("Continue Premium", labels))
+
+        // 2. Gemini Vision tap_xy JSON parser (fences, 0..1000, 0..1 normalization, clamping, and promo stripping)
+        val mFence = ScreenQa.parseGameMoveJson("```json\n{\"action\":\"tap_xy\",\"tap_xy\":[520,780],\"reason\":\"tap answer 19\"}\n```")!!
+        assertEquals("tap_xy", mFence.action)
+        assertEquals(520, mFence.tapX)
+        assertEquals(780, mFence.tapY)
+
+        val mUnit = ScreenQa.parseGameMoveJson("{\"action\":\"tap\",\"targets\":[],\"tap_xy\":[0.5,0.8],\"reason\":\"canvas button\"}")!!
+        assertEquals("tap_xy", mUnit.action)
+        assertEquals(500, mUnit.tapX)
+        assertEquals(800, mUnit.tapY)
+
+        val mClamp = ScreenQa.parseGameMoveJson("{\"action\":\"tap_xy\",\"tap_xy\":[1500,0],\"reason\":\"edge\"}")!!
+        assertEquals(995, mClamp.tapX)
+        assertEquals(5, mClamp.tapY)
+
+        val mSafe = ScreenQa.parseGameMoveJson("{\"action\":\"tap\",\"targets\":[\"Buy Now ₹99\",\"Continue\"]}")!!
+        assertEquals(listOf("Continue"), mSafe.targets)
+
+        assertNull(ScreenQa.parseGameMoveJson("not json at all"))
+
+        // 3. Ignored overlay/IME & launcher package filters
+        assertTrue(JarvisAccessibility.isIgnoredOverlayPackage("com.google.android.inputmethod.latin", "com.nitin.jarvis"))
+        assertTrue(JarvisAccessibility.isIgnoredOverlayPackage("com.samsung.android.honeyboard", "com.nitin.jarvis"))
+        assertTrue(JarvisAccessibility.isIgnoredOverlayPackage("com.android.systemui", "com.nitin.jarvis"))
+        assertTrue(JarvisAccessibility.isIgnoredOverlayPackage("com.nitin.jarvis", "com.nitin.jarvis"))
+        assertFalse(JarvisAccessibility.isIgnoredOverlayPackage("com.duolingo", "com.nitin.jarvis"))
+        assertTrue(JarvisAccessibility.isLauncherPackage("com.google.android.apps.nexuslauncher"))
+        assertTrue(JarvisAccessibility.isLauncherPackage("com.miui.home"))
+        assertFalse(JarvisAccessibility.isLauncherPackage("com.matiks.app"))
+
+        // 4. Generic "game khelo" / "auto play on" / "play this game" route to streak_play current-app mode
+        val g1 = Local.parse("ye game khelo", "hinglish")!!
+        val g1Act = g1.getJSONArray("actions").getJSONObject(0)
+        assertEquals("streak_play", g1Act.getString("type"))
+        assertEquals("current", g1Act.getString("apps"))
+
+        val g2 = Local.parse("auto play on", "en")!!
+        assertEquals("current", g2.getJSONArray("actions").getJSONObject(0).getString("apps"))
+
+        val g3 = Local.parse("is game ko khel kar dikhao", "hinglish")!!
+        assertEquals("current", g3.getJSONArray("actions").getJSONObject(0).getString("apps"))
+
+        val gStop = Local.parse("game band karo", "hinglish")!!
+        assertEquals("pilot_stop", gStop.getJSONArray("actions").getJSONObject(0).getString("type"))
+
+        // "game banao" must NOT accidentally trigger auto-play!
+        val gMake = Local.parse("claude se game banao", "hinglish")!!
+        assertEquals("ai_handoff", gMake.getJSONArray("actions").getJSONObject(0).getString("type"))
+    }
+}

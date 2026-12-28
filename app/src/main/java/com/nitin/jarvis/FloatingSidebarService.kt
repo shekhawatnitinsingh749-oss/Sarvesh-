@@ -53,6 +53,9 @@ class FloatingSidebarService : Service() {
     private lateinit var wm: WindowManager
     private lateinit var params: WindowManager.LayoutParams
     private lateinit var container: FrameLayout
+    private lateinit var collapsedRow: LinearLayout
+    private lateinit var hudStrip: LinearLayout
+    private lateinit var hudTextTv: TextView
     private lateinit var pillView: LinearLayout
     private lateinit var panelView: LinearLayout
     private lateinit var dotView: View
@@ -65,11 +68,22 @@ class FloatingSidebarService : Service() {
         override fun run() {
             if (!isRunning) return
             updateLiveUi()
-            h.postDelayed(this, 2000L)
+            h.postDelayed(this, if (StreakPilot.isActive) 1000L else 2000L)
         }
     }
 
     private fun dp(v: Int) = UiTheme.dp(this, v)
+
+    private fun copyGameDiag() {
+        val rep = StreakPilot.buildDebugReport(this)
+        try {
+            val cm = getSystemService(Context.CLIPBOARD_SERVICE) as android.content.ClipboardManager
+            cm.setPrimaryClip(android.content.ClipData.newPlainText("sarvesh_game_diag", rep))
+            Toast.makeText(this, "Game Debug copied! Paste karke bhej sakte ho.", Toast.LENGTH_LONG).show()
+        } catch (_: Exception) {
+            Toast.makeText(this, rep.take(160), Toast.LENGTH_LONG).show()
+        }
+    }
 
     override fun onBind(intent: Intent?): IBinder? = null
 
@@ -106,7 +120,7 @@ class FloatingSidebarService : Service() {
         buildViews()
         try {
             wm.addView(container, params)
-            h.postDelayed(pollRunnable, 1500L)
+            h.postDelayed(pollRunnable, 1000L)
         } catch (_: Exception) {
             isRunning = false
             stopSelf()
@@ -116,6 +130,49 @@ class FloatingSidebarService : Service() {
     @SuppressLint("ClickableViewAccessibility")
     private fun buildViews() {
         container = FrameLayout(this)
+
+        collapsedRow = LinearLayout(this).apply {
+            orientation = LinearLayout.HORIZONTAL
+            gravity = Gravity.CENTER_VERTICAL
+        }
+
+        // Compact live Auto-Play HUD strip (visible ONLY while StreakPilot is active!)
+        hudStrip = LinearLayout(this).apply {
+            orientation = LinearLayout.HORIZONTAL
+            gravity = Gravity.CENTER_VERTICAL
+            background = UiTheme.round(this@FloatingSidebarService, 0xEC1A1416.toInt(), 14, UiTheme.RED, 1)
+            setPadding(dp(8), dp(6), dp(6), dp(6))
+            elevation = dp(6).toFloat()
+            visibility = View.GONE
+        }
+        hudTextTv = TextView(this).apply {
+            text = "PLAY"
+            textSize = 10f
+            typeface = Typeface.DEFAULT_BOLD
+            setTextColor(UiTheme.WHITE)
+            maxLines = 2
+            maxWidth = dp(170)
+            setOnClickListener { setExpanded(true) }
+            hudStrip.addView(this, LinearLayout.LayoutParams(-2, -2).apply { rightMargin = dp(6) })
+        }
+        fun miniAction(lbl: String, bg: Int, onClick: () -> Unit): TextView = TextView(this).apply {
+            text = lbl
+            textSize = 10f
+            typeface = Typeface.DEFAULT_BOLD
+            setTextColor(UiTheme.WHITE)
+            background = UiTheme.round(this@FloatingSidebarService, bg, 8)
+            setPadding(dp(7), dp(4), dp(7), dp(4))
+            setOnClickListener { onClick() }
+            hudStrip.addView(this, LinearLayout.LayoutParams(-2, -2).apply { leftMargin = dp(3) })
+        }
+        miniAction("▶", UiTheme.EMERALD) {
+            StreakPilot.triggerStepNow(this) { m -> JarvisService.speakAlert?.invoke(m); JarvisService.log?.invoke(m) }
+        }
+        miniAction("DBG", 0xFF4B5563.toInt()) { copyGameDiag() }
+        miniAction("■", UiTheme.RED) {
+            StreakPilot.stop()
+            updateLiveUi()
+        }
 
         // Collapsed slim edge pill (won't block gameplay or typing!)
         pillView = LinearLayout(this).apply {
@@ -177,6 +234,9 @@ class FloatingSidebarService : Service() {
             }
         }
 
+        collapsedRow.addView(hudStrip, LinearLayout.LayoutParams(-2, -2).apply { rightMargin = dp(6) })
+        collapsedRow.addView(pillView)
+
         // Expanded floating Quick Bar panel
         panelView = LinearLayout(this).apply {
             orientation = LinearLayout.VERTICAL
@@ -188,7 +248,7 @@ class FloatingSidebarService : Service() {
 
         val head = LinearLayout(this).apply { orientation = LinearLayout.HORIZONTAL; gravity = Gravity.CENTER_VERTICAL }
         TextView(this).apply {
-            text = "SARVESH BAR"; textSize = 10.5f; typeface = Typeface.DEFAULT_BOLD; setTextColor(UiTheme.RED)
+            text = "SARVESH BAR v2.9.7"; textSize = 10f; typeface = Typeface.DEFAULT_BOLD; setTextColor(UiTheme.RED)
             head.addView(this, LinearLayout.LayoutParams(0, -2, 1f))
         }
         TextView(this).apply {
@@ -203,8 +263,8 @@ class FloatingSidebarService : Service() {
             text = "Ready"
             textSize = 10f
             setTextColor(UiTheme.MUTED)
-            maxLines = 2
-            panelView.addView(this, LinearLayout.LayoutParams(dp(156), -2).apply { topMargin = dp(2); bottomMargin = dp(6) })
+            maxLines = 3
+            panelView.addView(this, LinearLayout.LayoutParams(dp(168), -2).apply { topMargin = dp(2); bottomMargin = dp(6) })
         }
 
         fun barBtn(label: String, bg: Int = UiTheme.SOFT_RED, fg: Int = UiTheme.INK, onClick: () -> Unit): TextView =
@@ -215,9 +275,9 @@ class FloatingSidebarService : Service() {
                 setTextColor(fg)
                 gravity = Gravity.CENTER
                 background = UiTheme.round(this@FloatingSidebarService, bg, 11)
-                setPadding(dp(10), dp(7), dp(10), dp(7))
+                setPadding(dp(10), dp(6), dp(10), dp(6))
                 setOnClickListener { onClick() }
-                panelView.addView(this, LinearLayout.LayoutParams(dp(156), -2).apply { topMargin = dp(4) })
+                panelView.addView(this, LinearLayout.LayoutParams(dp(168), -2).apply { topMargin = dp(4) })
             }
 
         barBtn("Mic / Voice", UiTheme.RED, UiTheme.WHITE) {
@@ -226,13 +286,14 @@ class FloatingSidebarService : Service() {
             try { if (Build.VERSION.SDK_INT >= 26) startForegroundService(i) else startService(i) } catch (_: Exception) {}
             Toast.makeText(this, "Sarvesh sun raha hai…", Toast.LENGTH_SHORT).show()
         }
-        barBtn("Human Look (Eye)", UiTheme.SOFT_RED, UiTheme.RED) {
+        barBtn("Play Current Game", UiTheme.EMERALD, UiTheme.WHITE) {
             setExpanded(false)
-            startActivity(Intent(this, HumanVisionActivity::class.java).putExtra("autoSnap", true).addFlags(Intent.FLAG_ACTIVITY_NEW_TASK))
+            val r = StreakPilot.attachCurrentApp(this) { m -> JarvisService.speakAlert?.invoke(m); JarvisService.log?.invoke(m) }
+            Toast.makeText(this, r.removePrefix("=").removePrefix("!"), Toast.LENGTH_LONG).show()
         }
-        barBtn("Task Box & Streaks") {
-            setExpanded(false)
-            startActivity(Intent(this, TaskBoxActivity::class.java).addFlags(Intent.FLAG_ACTIVITY_NEW_TASK))
+        barBtn("Step Now (Test Move)", UiTheme.SOFT_RED, UiTheme.EMERALD) {
+            val r = StreakPilot.triggerStepNow(this) { m -> JarvisService.speakAlert?.invoke(m); JarvisService.log?.invoke(m) }
+            Toast.makeText(this, r.removePrefix("=").removePrefix("!"), Toast.LENGTH_SHORT).show()
         }
         barBtn("Duolingo Streak") {
             setExpanded(false)
@@ -260,6 +321,15 @@ class FloatingSidebarService : Service() {
                 }.start()
             }
         }
+        barBtn("Copy Game Diag", UiTheme.BG, UiTheme.MUTED) { copyGameDiag() }
+        barBtn("Human Look (Eye)", UiTheme.SOFT_RED, UiTheme.RED) {
+            setExpanded(false)
+            startActivity(Intent(this, HumanVisionActivity::class.java).putExtra("autoSnap", true).addFlags(Intent.FLAG_ACTIVITY_NEW_TASK))
+        }
+        barBtn("Task Box & Streaks") {
+            setExpanded(false)
+            startActivity(Intent(this, TaskBoxActivity::class.java).addFlags(Intent.FLAG_ACTIVITY_NEW_TASK))
+        }
         barBtn("Anti-Theft Guard", UiTheme.SOFT_RED, UiTheme.RED) {
             setExpanded(false)
             startActivity(Intent(this, SecurityGuardActivity::class.java).addFlags(Intent.FLAG_ACTIVITY_NEW_TASK))
@@ -278,14 +348,14 @@ class FloatingSidebarService : Service() {
             stopSelf()
         }
 
-        container.addView(pillView)
+        container.addView(collapsedRow)
         container.addView(panelView)
         updateLiveUi()
     }
 
     private fun setExpanded(exp: Boolean) {
         expanded = exp
-        pillView.visibility = if (exp) View.GONE else View.VISIBLE
+        collapsedRow.visibility = if (exp) View.GONE else View.VISIBLE
         panelView.visibility = if (exp) View.VISIBLE else View.GONE
         updateLiveUi()
         try { wm.updateViewLayout(container, params) } catch (_: Exception) {}
@@ -295,17 +365,23 @@ class FloatingSidebarService : Service() {
         h.post {
             if (!::dotView.isInitialized) return@post
             val dotColor = when {
+                StreakPilot.isActive && (JarvisAccessibility.inst == null || StreakPilot.statusText.startsWith("AI err")) -> UiTheme.RED
                 StreakPilot.isActive -> UiTheme.AMBER
                 AppWatch.isActive -> UiTheme.RED
                 else -> UiTheme.EMERALD
             }
             dotView.background = UiTheme.round(this, dotColor, 6)
+            hudStrip.visibility = if (!expanded && StreakPilot.isActive) View.VISIBLE else View.GONE
+            if (StreakPilot.isActive) {
+                hudTextTv.text = "${StreakPilot.activeApp.take(10)} #${StreakPilot.playedCount}: ${StreakPilot.statusText.take(42)}"
+            }
             statusTv.text = when {
-                StreakPilot.isActive -> StreakPilot.statusText.take(65)
+                StreakPilot.isActive -> "${StreakPilot.activeApp} (${StreakPilot.lastNodeCount}n/${StreakPilot.lastClickableCount}c)\n${StreakPilot.statusText.take(78)}"
                 AppWatch.isActive -> "Watching ${AppWatch.activeApp}"
                 else -> "E:${DailyBrief.unseenCount(this, "email")} • J:${DailyBrief.unseenCount(this, "job")} • T:${Tasks.count(this)}"
             }
             stopBtn.visibility = if (StreakPilot.isActive || AppWatch.isActive) View.VISIBLE else View.GONE
+            try { if (::container.isInitialized && container.isAttachedToWindow) wm.updateViewLayout(container, params) } catch (_: Exception) {}
         }
     }
 
