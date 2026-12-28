@@ -904,6 +904,29 @@ object Actions {
                         )
                     }
                 }
+                "daily_brief" -> {
+                    val greet = DailyBrief.buildUnlockGreeting(c, lang)
+                    val (_, det) = DailyBrief.formatDigest(c, null, lang)
+                    "=" + if (det.isNotBlank()) "$greet$DETAIL_SEP$det" else greet
+                }
+                "email_inbox" -> {
+                    val (say, det) = DailyBrief.formatDigest(c, "email", lang)
+                    "=" + if (det.isNotBlank()) "$say$DETAIL_SEP$det" else say
+                }
+                "jobs_inbox" -> {
+                    val (say, det) = DailyBrief.formatDigest(c, "job", lang)
+                    "=" + if (det.isNotBlank()) "$say$DETAIL_SEP$det" else say
+                }
+                "human_look" -> {
+                    launch(c, Intent(c, HumanVisionActivity::class.java).putExtra("autoSnap", true))
+                    "=" + m("Mirror Eye khol raha hoon — dekhta hoon aap kya kar rahe ho!", "मिरर आई खोल रहा हूँ — देखता हूँ आप क्या कर रहे हो!")
+                }
+                "human_unlock" -> {
+                    val on = a.optBoolean("enabled", true)
+                    prefs.edit().putBoolean("human_unlock_on", on).apply()
+                    "=" + if (on) m("Phone Unlock Human Greeting ON hai! Phone kholte hi emails, Apna/WorkIndia jobs aur check-in bolunga.", "फोन अनलॉक ग्रीटिंग ON है!")
+                    else m("Phone Unlock Greeting band kar diya.", "फोन अनलॉक ग्रीटिंग बंद कर दिया।")
+                }
                 "task_box" -> {
                     launch(c, Intent(c, TaskBoxActivity::class.java))
                     "=" + m("Task Box aur Daily Streaks dashboard khol diya! (${StreakPilot.formatSummary(c)})", "टास्क बॉक्स खोल दिया!")

@@ -473,4 +473,72 @@ class OfflineEngineTest {
         assertEquals("nano_banana", nbAct.getString("engine"))
         assertTrue(nbAct.getString("prompt").contains("red sports car"))
     }
+
+    @Test
+    fun v295HumanCompanionDailyBriefJobsEmailAndLook() {
+        Pending.draft = null
+        Pending.action = null
+        ContextTracker.clear()
+
+        // 1. Notification classification for Gmail, Apna, WorkIndia, Naukri, LinkedIn job filter & non-job noise
+        val gm = DailyBrief.classifyNotification("com.google.android.gm", "HR Team", "Interview invitation")!!
+        assertEquals("email", gm.category)
+        assertEquals("Gmail", gm.appLabel)
+
+        val apna = DailyBrief.classifyNotification("com.apna", "New Job Near You", "Android Developer ₹25k")!!
+        assertEquals("job", apna.category)
+        assertEquals("Apna", apna.appLabel)
+
+        val wi = DailyBrief.classifyNotification("in.workindia.nileshdungarwal.workindia", "Urgent Hiring", "Apply now")!!
+        assertEquals("job", wi.category)
+        assertEquals("WorkIndia", wi.appLabel)
+
+        val liJob = DailyBrief.classifyNotification("com.linkedin.android", "Recruiter", "New job opening for Kotlin")!!
+        assertEquals("job", liJob.category)
+        assertEquals("LinkedIn", liJob.appLabel)
+
+        assertNull(DailyBrief.classifyNotification("com.linkedin.android", "Rohan", "Liked your photo"))
+        assertNull(DailyBrief.classifyNotification("com.whatsapp", "Mom", "Ghar aa jao"))
+
+        // 2. Time-of-day caring greeting with email + Apna/WorkIndia + streak counts
+        val lunchGreet = DailyBrief.buildGreetingText(
+            userName = "Nitin",
+            hourOfDay = 13,
+            emailCount = 2,
+            jobCountsByApp = linkedMapOf("Apna" to 1, "WorkIndia" to 3),
+            pendingStreaks = listOf("Duolingo"),
+            lang = "hinglish"
+        )
+        assertTrue(lunchGreet.contains("Nitin sir"))
+        assertTrue(lunchGreet.contains("khana"))
+        assertTrue(lunchGreet.contains("2 naye emails"))
+        assertTrue(lunchGreet.contains("Apna par 1"))
+        assertTrue(lunchGreet.contains("WorkIndia par 3"))
+        assertTrue(lunchGreet.contains("Duolingo"))
+
+        // 3. Natural human life check-in replies
+        val eating = Local.parse("khana kha raha hoon", "hinglish", userName = "Nitin")!!
+        assertTrue(eating.getString("say").contains("khana khao"))
+
+        val tired = Local.parse("thak gaya hoon", "hinglish", userName = "Nitin")!!
+        assertTrue(tired.getString("say").contains("night mode"))
+
+        // 4. VoiceFix + Local PA routing for brief, emails, Apna/WorkIndia jobs & Mirror Eye
+        assertEquals("workindia job alert", VoiceFix.normalize("work india job alert"))
+        val brief = Local.parse("aaj kya aaya daily brief", "hinglish")!!
+        assertEquals("daily_brief", brief.getJSONArray("actions").getJSONObject(0).getString("type"))
+
+        val emails = Local.parse("mere email batao", "hinglish")!!
+        assertEquals("email_inbox", emails.getJSONArray("actions").getJSONObject(0).getString("type"))
+
+        val jobs = Local.parse("work india koi job available hai", "hinglish")!!
+        assertEquals("jobs_inbox", jobs.getJSONArray("actions").getJSONObject(0).getString("type"))
+
+        val look = Local.parse("dekho main kya kar raha hoon", "hinglish")!!
+        assertEquals("human_look", look.getJSONArray("actions").getJSONObject(0).getString("type"))
+
+        val unlockOff = Local.parse("unlock greeting band karo", "hinglish")!!
+        assertEquals("human_unlock", unlockOff.getJSONArray("actions").getJSONObject(0).getString("type"))
+        assertFalse(unlockOff.getJSONArray("actions").getJSONObject(0).getBoolean("enabled"))
+    }
 }

@@ -105,6 +105,20 @@ class SarveshNotificationListener : NotificationListenerService() {
         val pkg = sbn.packageName ?: return
         if (pkg == packageName) return
 
+        val notif = sbn.notification ?: return
+        val extras = notif.extras ?: return
+        if ((notif.flags and Notification.FLAG_ONGOING_EVENT) != 0) return
+        if ((notif.flags and Notification.FLAG_GROUP_SUMMARY) != 0) return
+
+        val sender = extras.getCharSequence(Notification.EXTRA_TITLE)?.toString()?.trim().orEmpty()
+        val incoming = (extras.getCharSequence(Notification.EXTRA_BIG_TEXT)
+            ?: extras.getCharSequence(Notification.EXTRA_TEXT))?.toString()?.trim().orEmpty()
+
+        // Always record Email & Apna / WorkIndia / Job notifications locally for the Human Unlock Briefing!
+        if (DailyBrief.record(this, pkg, sender, incoming)) {
+            FloatingSidebarService.refreshState()
+        }
+
         val appLabel = APP_LABELS[pkg] ?: return
         val prefs = getSharedPreferences("j", Context.MODE_PRIVATE)
         val awayOn = prefs.getBoolean("away_mode", false)
@@ -119,15 +133,8 @@ class SarveshNotificationListener : NotificationListenerService() {
             else -> if (!prefs.getBoolean("dm_sms", true)) return
         }
 
-        val notif = sbn.notification ?: return
-        val extras = notif.extras ?: return
-        // Skip ongoing notifications, group summaries, and group chats to avoid spamming
-        if ((notif.flags and Notification.FLAG_ONGOING_EVENT) != 0) return
-        if ((notif.flags and Notification.FLAG_GROUP_SUMMARY) != 0) return
+        // Skip group chats to avoid spamming
         if (extras.getBoolean(Notification.EXTRA_IS_GROUP_CONVERSATION, false)) return
-
-        val sender = extras.getCharSequence(Notification.EXTRA_TITLE)?.toString()?.trim().orEmpty()
-        val incoming = extras.getCharSequence(Notification.EXTRA_TEXT)?.toString()?.trim().orEmpty()
         if (sender.isBlank() || incoming.isBlank()) return
         // Ignore system status lines like "2 messages from..."
         if (incoming.contains("new messages", true) || sender.equals("WhatsApp", true) || sender.equals("Instagram", true)) return

@@ -213,6 +213,62 @@ class JarvisService : Service(), TextToSpeech.OnInitListener {
         }
     }
 
+    private var lastUnlockGreetAt = 0L
+
+    // Human Companion: greets warmly when phone unlocks (respects cooldown & silent/vibrate ringer mode)
+    private val unlockRx = object : BroadcastReceiver() {
+        override fun onReceive(c: Context, i: Intent) {
+            if (i.action != Intent.ACTION_USER_PRESENT) return
+            if (!prefs().getBoolean("human_unlock_on", true)) return
+            val now = System.currentTimeMillis()
+            val cooldownMs = prefs().getInt("human_unlock_cooldown_min", 20).coerceIn(5, 180) * 60_000L
+            val hasFreshAlert = DailyBrief.lastNewAlertAt(c) > lastUnlockGreetAt
+            val minGap = if (hasFreshAlert) 5 * 60_000L else cooldownMs
+            if (now - lastUnlockGreetAt < minGap) return
+            lastUnlockGreetAt = now
+
+            val greeting = DailyBrief.buildUnlockGreeting(c, effLang())
+            note("Sarvesh: $greeting")
+            postUnlockNotification(c, greeting)
+
+            val am = c.getSystemService(AUDIO_SERVICE) as? AudioManager
+            val normalRinger = am == null || am.ringerMode == AudioManager.RINGER_MODE_NORMAL
+            if (prefs().getBoolean("human_speak_on_unlock", true) && normalRinger) {
+                h.postDelayed({ speakOneShot(greeting) }, 900L)
+            }
+        }
+    }
+
+    private fun postUnlockNotification(c: Context, greeting: String) {
+        try {
+            val nm = c.getSystemService(NOTIFICATION_SERVICE) as NotificationManager
+            val ch = "human_pa"
+            nm.createNotificationChannel(NotificationChannel(ch, "Sarvesh Human Greeting", NotificationManager.IMPORTANCE_HIGH))
+            val openPi = PendingIntent.getActivity(
+                c, 21, Intent(c, MainActivity::class.java),
+                PendingIntent.FLAG_IMMUTABLE or PendingIntent.FLAG_UPDATE_CURRENT
+            )
+            val lookPi = PendingIntent.getActivity(
+                c, 22, Intent(c, HumanVisionActivity::class.java).putExtra("autoSnap", true),
+                PendingIntent.FLAG_IMMUTABLE or PendingIntent.FLAG_UPDATE_CURRENT
+            )
+            val lookAct = Notification.Action.Builder(
+                android.graphics.drawable.Icon.createWithResource(c, android.R.drawable.ic_menu_camera),
+                "Dekho (Look)", lookPi
+            ).build()
+            val n = Notification.Builder(c, ch)
+                .setContentTitle("Hello sir! — Sarvesh")
+                .setContentText(greeting)
+                .setStyle(Notification.BigTextStyle().bigText(greeting))
+                .setSmallIcon(android.R.drawable.ic_btn_speak_now)
+                .setContentIntent(openPi)
+                .addAction(lookAct)
+                .setAutoCancel(true)
+                .build()
+            nm.notify(2950, n)
+        } catch (_: Exception) {}
+    }
+
     override fun onBind(i: Intent?): IBinder? = null
 
     override fun onCreate() {
@@ -235,8 +291,8 @@ class JarvisService : Service(), TextToSpeech.OnInitListener {
             PendingIntent.FLAG_IMMUTABLE or PendingIntent.FLAG_UPDATE_CURRENT
         )
         val n = Notification.Builder(this, ch)
-            .setContentTitle("Sarvesh v2.9 chalu hai")
-            .setContentText("Voice + Battery alert + AI Watchdog ready")
+            .setContentTitle("Sarvesh v2.9.5 chalu hai")
+            .setContentText("Human PA • Email/Job Digest • Streaks • Voice ready")
             .setSmallIcon(android.R.drawable.ic_btn_speak_now)
             .setContentIntent(openPi)
             .addAction(stopAct)
@@ -247,6 +303,8 @@ class JarvisService : Service(), TextToSpeech.OnInitListener {
         if (Build.VERSION.SDK_INT >= 33) registerReceiver(callRx, f, Context.RECEIVER_EXPORTED) else registerReceiver(callRx, f)
         val bf = IntentFilter(Intent.ACTION_BATTERY_CHANGED)
         if (Build.VERSION.SDK_INT >= 33) registerReceiver(batteryRx, bf, Context.RECEIVER_NOT_EXPORTED) else registerReceiver(batteryRx, bf)
+        val uf = IntentFilter(Intent.ACTION_USER_PRESENT)
+        if (Build.VERSION.SDK_INT >= 33) registerReceiver(unlockRx, uf, Context.RECEIVER_EXPORTED) else registerReceiver(unlockRx, uf)
         // Warm launcher app list in background so "open_app" is instant
         Thread { Match.warmApps(this) }.start()
     }
@@ -610,6 +668,7 @@ class JarvisService : Service(), TextToSpeech.OnInitListener {
         speakAlert = null
         try { unregisterReceiver(callRx) } catch (_: Exception) {}
         try { unregisterReceiver(batteryRx) } catch (_: Exception) {}
+        try { unregisterReceiver(unlockRx) } catch (_: Exception) {}
         setMute(false); st(0); killRec(); tts.shutdown(); super.onDestroy()
     }
 }

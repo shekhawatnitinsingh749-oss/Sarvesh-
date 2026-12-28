@@ -85,6 +85,7 @@ class MainActivity : Activity() {
     private lateinit var waAccBadgeTv: TextView
     private lateinit var waDiagTv: TextView
     private lateinit var rulesCountTv: TextView
+    private lateinit var humanDigestTv: TextView
     private lateinit var memCountTv: TextView
     private lateinit var input: EditText
     private lateinit var key: EditText
@@ -233,6 +234,12 @@ class MainActivity : Activity() {
         }
         if (::watchStatusTv.isInitialized) {
             watchStatusTv.text = AppWatch.summary()
+        }
+        if (::humanDigestTv.isInitialized) {
+            val eCnt = DailyBrief.unseenCount(this, "email")
+            val jCnt = DailyBrief.unseenCount(this, "job")
+            val nlOk = SarveshNotificationListener.isEnabledInSettings(this)
+            humanDigestTv.text = "Unread Emails: $eCnt  •  Unread Jobs (Apna/WorkIndia/Naukri): $jCnt  •  Notif Access: ${if (nlOk) "ON" else "OFF"}"
         }
         if (::memCountTv.isInitialized) {
             memCountTv.text = "Notes: ${MemoryStore.listNotes(this).size}  •  Tasks: ${Tasks.count(this)}  •  Auto-DMs: ${SarveshNotificationListener.logCount(this)}\n${StreakPilot.formatSummary(this)}"
@@ -694,6 +701,7 @@ class MainActivity : Activity() {
         val options = arrayOf(
             "Photo / Image attach karo",
             "File attach karo (code / txt / pdf)",
+            "Human Look (Front Camera Check-In)",
             "Image create karo (Offline HD Studio)",
             "Nano Banana 2 (Cloud AI Image)",
             "Task Box & Daily Streaks",
@@ -713,10 +721,11 @@ class MainActivity : Activity() {
                             addCategory(Intent.CATEGORY_OPENABLE); type = "*/*"
                         }, REQ_PICK_FILE)
                     } catch (_: Exception) { log("File picker nahi khula") }
-                    2 -> startActivity(Intent(this, ImageStudioActivity::class.java).putExtra("engine", "offline"))
-                    3 -> startActivity(Intent(this, ImageStudioActivity::class.java).putExtra("engine", "nano_banana"))
-                    4 -> startActivity(Intent(this, TaskBoxActivity::class.java))
-                    5 -> startActivity(Intent(this, FileDeskActivity::class.java))
+                    2 -> startActivity(Intent(this, HumanVisionActivity::class.java).putExtra("autoSnap", true))
+                    3 -> startActivity(Intent(this, ImageStudioActivity::class.java).putExtra("engine", "offline"))
+                    4 -> startActivity(Intent(this, ImageStudioActivity::class.java).putExtra("engine", "nano_banana"))
+                    5 -> startActivity(Intent(this, TaskBoxActivity::class.java))
+                    6 -> startActivity(Intent(this, FileDeskActivity::class.java))
                 }
             }.setNegativeButton("Cancel", null).show()
     }
@@ -1294,7 +1303,7 @@ class MainActivity : Activity() {
             scCol.addView(this)
         }
         TextView(this).apply {
-            text = "Sarvesh v2.9.4 • Task Box, Streaks, Sidebar & Nano Banana 2"; textSize = 10f; setTextColor(UiTheme.MUTED)
+            text = "Sarvesh v2.9.5 • Human PA, Jobs/Email Digest & Mirror Eye"; textSize = 10f; setTextColor(UiTheme.MUTED)
             scCol.addView(this)
         }
         settingsHeader.addView(scCol, LinearLayout.LayoutParams(0, -2, 1f).apply { leftMargin = dp(10) })
@@ -1681,6 +1690,40 @@ class MainActivity : Activity() {
         cStudio.addView(customRoutineBox)
         refreshRoutineList()
 
+        // === 8b2. HUMAN COMPANION & UNLOCK PA ===
+        val cHuman = studioCard(sp, R.drawable.ic_chat, "Human Companion & Unlock PA", "Phone kholte hi greeting • Emails, Apna/WorkIndia & Mirror Eye")
+        humanDigestTv = TextView(this).apply {
+            textSize = 11.5f; setTextColor(UiTheme.MUTED)
+            cHuman.addView(this)
+        }
+        cHuman.addView(UiTheme.switchRow(this, "Phone Unlock Greeting", "Phone unlock hote hi hello + email/job summary", p.getBoolean("human_unlock_on", true)) {
+            p.edit().putBoolean("human_unlock_on", it).apply()
+        }.first)
+        cHuman.addView(UiTheme.switchRow(this, "Speak Greeting Aloud", "Silent/Vibrate mode par khud chup rahega", p.getBoolean("human_speak_on_unlock", true)) {
+            p.edit().putBoolean("human_speak_on_unlock", it).apply()
+        }.first)
+        val cdVals = listOf(15, 30, 60)
+        val curCd = p.getInt("human_unlock_cooldown_min", 30)
+        cHuman.addView(UiTheme.segmentedPills(this, listOf("Cooldown 15m", "30m", "60m"), cdVals.indexOf(curCd).let { if (it < 0) 1 else it }) { pos ->
+            p.edit().putInt("human_unlock_cooldown_min", cdVals[pos]).apply()
+        }, LinearLayout.LayoutParams(-1, -2).apply { topMargin = dp(4) })
+        twoCol(cHuman,
+            actionBtn("Human Look (Eye)", UiTheme.RED, UiTheme.WHITE) {
+                startActivity(Intent(this, HumanVisionActivity::class.java).putExtra("autoSnap", true))
+            },
+            actionBtn("Daily Brief", UiTheme.EMERALD, UiTheme.WHITE) {
+                showChat(); process("daily brief")
+            }
+        )
+        twoCol(cHuman,
+            actionBtn("Jobs (Apna/WorkIndia)") { showChat(); process("jobs batao") },
+            actionBtn("Emails Inbox") { showChat(); process("emails batao") }
+        )
+        cHuman.addView(actionBtn("Clear Email/Job Digest") {
+            DailyBrief.clear(this); refreshLiveDashboard()
+            Toast.makeText(this, "Local email/job digest cleared!", Toast.LENGTH_SHORT).show()
+        }, LinearLayout.LayoutParams(-1, dp(36)).apply { topMargin = dp(6) })
+
         // === 8c. SELF-LEARNING & CUSTOM RULES ===
         val cSelf = studioCard(sp, R.drawable.ic_bolt, "Self-Learning & Custom Rules", "Bol kar apna rule sikhao ya setting badlo")
         rulesCountTv = TextView(this).apply {
@@ -1771,6 +1814,10 @@ class MainActivity : Activity() {
         }
         val chipRow = LinearLayout(this).apply { orientation = LinearLayout.HORIZONTAL }
         val chips = listOf(
+            "Brief" to "daily brief",
+            "Look" to "dekho main kya kar raha hoon",
+            "Jobs" to "jobs batao",
+            "Emails" to "emails batao",
             "Task Box" to "task box kholo",
             "Sidebar" to "sidebar on",
             "Duolingo" to "duolingo daily streak",

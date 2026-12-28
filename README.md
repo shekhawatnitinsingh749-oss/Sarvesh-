@@ -1,8 +1,23 @@
-# Sarvesh v2.9.4 — Studio Offline-First Android Assistant
+# Sarvesh v2.9.5 — Human Companion & Offline-First Android Assistant
 
-Sarvesh v2.9.4 ek **offline-first personal Android assistant** hai jo bina API key ke fast commands, **Task Box & Daily Streaks (Duolingo/Matiks)**, **independent Floating Edge Sidebar**, **Nano Banana 2 (cloud AI) + upgraded Offline HD Image Studio**, **VoiceFix Hinglish ASR accuracy**, Spotify auto-play, multi-window WhatsApp auto-send, AI chat co-pilot, `SelfConfig` custom rules, Away Mode Auto-DM, battery charge alerts, File Desk, aur optional on-device `llama.cpp` (Qwen2.5 1.5B GGUF) ko ek unique **Red & Light Studio UI** mein jodta hai.
+Sarvesh v2.9.5 ek **offline-first human-style Android PA** hai jo **phone unlock greeting**, **Email / Apna / WorkIndia / Naukri / LinkedIn / Indeed / Internshala local digest**, **opt-in Front Camera Mirror Eye (`HumanVisionActivity`)**, Task Box & Daily Streaks (Duolingo/Matiks), independent Floating Edge Sidebar, Nano Banana 2 + Offline HD Image Studio, VoiceFix Hinglish ASR, WhatsApp auto-send, Spotify auto-play, AI chat co-pilot, `SelfConfig` rules, aur optional on-device `llama.cpp` (Qwen2.5 1.5B GGUF) ko ek **Red & Light Studio UI** mein jodta hai.
 
-## New in v2.9.4 (Task Box, Streaks, Edge Sidebar, Nano Banana 2 & Better Hearing)
+## New in v2.9.5 (Human Companion Mode — Unlock PA, Job/Email Digest & Mirror Eye)
+
+- **Phone Unlock Human Greeting (`JarvisService` + `DailyBrief.kt`)**
+  - Phone unlock (`ACTION_USER_PRESENT`) hote hi time-of-day human greeting (`Good morning` / `Dopahar ho gayi — khana khaya?` / `Dinner hua?`) + unread **Emails**, **Apna**, **WorkIndia**, **Naukri**, **Indeed**, **LinkedIn**, **Internshala** counts aur pending **Duolingo/Matiks** streaks bolta aur heads-up notification deta hai.
+  - Configurable cooldown (`15m` / `30m` / `60m`), silent/vibrate ringer mode par khud chup rehta hai, aur notification mein seedha **`Dekho (Look)`** button milta hai.
+- **Private Local Email & Job Inbox Digest (`SarveshNotificationListener` + `DailyBrief.kt`)**
+  - Zero passwords, zero cloud upload — notifications seedha phone par locally classify hote hain (`email` / `job`) even when Away Mode is OFF.
+  - Voice: `"daily brief"`, `"emails batao"`, `"workindia / apna koi job available hai"`, `"jobs batao"`.
+- **Opt-In Front Camera Mirror Eye (`HumanVisionActivity.kt`)**
+  - Zero hidden background spying, zero disk photo saves (frame processed in memory & recycled immediately).
+  - **Online (optional Gemini Vision API key):** live camera se genuinely dekhta hai (khana kha rahe ho, padh rahe ho, thake lag rahe ho, smile kar rahe ho) aur dostana Hinglish mein bol kar puchta hai!
+  - **Offline / No Key:** real room lighting check (`bright`/`dim`) + warm check-in + quick chips (`Khana kha raha hoon`, `Padh raha hoon`, `Thak gaya hoon`, `Bore ho raha hoon`, `Office mein hoon`).
+- **Caring Human Life Check-In Replies (`Local.kt` + `VoiceFix.kt`)**
+  - `"khana kha raha hoon"`, `"padh raha hoon"`, `"thak gaya hoon"`, `"bore ho raha hoon"`, `"office mein hoon"` par natural dostana jawab deta hai aur relevant help suggest karta hai (`study mode`, `night mode`, `away mode`, `phonk`).
+
+## Previous in v2.9.4 (Task Box, Streaks, Edge Sidebar, Nano Banana 2 & Better Hearing)
 
 - **Task Box & Daily Streak Control Center (`TaskBoxActivity` + upgraded `Tasks.kt`)**
   - Visual queue with exact `TimePickerDialog` scheduling, `Daily`/`Weekly`/`Once` repeat, status pills (`DONE`/`CHECK`/`RUN`), **`Run Now`**, WakeLock reliability, aur recurring re-arming **before** execution (taaki agle din ka streak alarm kabhi miss na ho).

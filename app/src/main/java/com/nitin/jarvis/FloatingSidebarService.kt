@@ -226,6 +226,10 @@ class FloatingSidebarService : Service() {
             try { if (Build.VERSION.SDK_INT >= 26) startForegroundService(i) else startService(i) } catch (_: Exception) {}
             Toast.makeText(this, "Sarvesh sun raha hai…", Toast.LENGTH_SHORT).show()
         }
+        barBtn("Human Look (Eye)", UiTheme.SOFT_RED, UiTheme.RED) {
+            setExpanded(false)
+            startActivity(Intent(this, HumanVisionActivity::class.java).putExtra("autoSnap", true).addFlags(Intent.FLAG_ACTIVITY_NEW_TASK))
+        }
         barBtn("Task Box & Streaks") {
             setExpanded(false)
             startActivity(Intent(this, TaskBoxActivity::class.java).addFlags(Intent.FLAG_ACTIVITY_NEW_TASK))
@@ -290,7 +294,7 @@ class FloatingSidebarService : Service() {
             statusTv.text = when {
                 StreakPilot.isActive -> StreakPilot.statusText.take(65)
                 AppWatch.isActive -> "Watching ${AppWatch.activeApp}"
-                else -> "Tasks: ${Tasks.count(this)} • Ready"
+                else -> "E:${DailyBrief.unseenCount(this, "email")} • J:${DailyBrief.unseenCount(this, "job")} • T:${Tasks.count(this)}"
             }
             stopBtn.visibility = if (StreakPilot.isActive || AppWatch.isActive) View.VISIBLE else View.GONE
         }

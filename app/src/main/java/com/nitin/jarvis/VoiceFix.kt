@@ -10,6 +10,7 @@ object VoiceFix {
         "Sarvesh", "Duolingo", "Matiks", "streak", "Spotify", "phonk",
         "WhatsApp", "SMS", "Claude", "ChatGPT", "Gemini", "Nano Banana",
         "Task Box", "sidebar", "Away Mode", "Auto-DM", "reply",
+        "Apna", "WorkIndia", "Naukri", "email", "Gmail", "job", "dekho", "khana",
         "Ravi", "Rahul", "resume", "cover letter", "torch", "volume",
         "alarm", "timer", "routine", "File Desk", "Image Studio"
     )
@@ -21,6 +22,10 @@ object VoiceFix {
         Regex("(?:मैटिक्स|मेटिक्स|मैटिक्स\\s*ऐप|मेटिकस)") to "matiks",
         Regex("\\b(?:strik|strick|streek|strike|strikes)\\b", RegexOption.IGNORE_CASE) to "streak",
         Regex("(?:स्ट्रीक|स्ट्राइक)") to "streak",
+        Regex("\\b(?:work\\s+india|wark\\s*india|workindya)\\b", RegexOption.IGNORE_CASE) to "workindia",
+        Regex("(?:वर्क\\s*इंडिया)") to "workindia",
+        Regex("(?:अपना\\s*ऐप)") to "apna",
+        Regex("(?:ई\\s*मेल|ईमेल|जीमेल)") to "email",
         Regex("\\b(?:bano\\s+banana|banano\\s+banana|naino\\s+banana|nano\\s+banan|nano\\s+banana\\s+to|nano\\s+banana\\s+too)\\b", RegexOption.IGNORE_CASE) to "nano banana 2",
         Regex("(?:नैनो\\s*बनाना|बनो\\s*बनाना|नानो\\s*बनाना)") to "nano banana",
         Regex("\\b(?:spotyfy|spotifi|spoti\\s*fy|spodify)\\b", RegexOption.IGNORE_CASE) to "spotify",
@@ -42,6 +47,7 @@ object VoiceFix {
     private val domainHints = setOf(
         "sarvesh", "duolingo", "matiks", "streak", "spotify", "phonk",
         "whatsapp", "sms", "claude", "chatgpt", "gemini", "banana", "nano",
+        "apna", "workindia", "naukri", "email", "gmail", "job", "dekho", "khana",
         "sidebar", "task box", "task", "away", "reply", "jawab", "torch",
         "volume", "alarm", "timer", "battery", "resume", "note", "notes",
         "routine", "call", "message", "msg", "kholo", "bhejo", "khelo", "khel"

@@ -162,6 +162,29 @@ object Local {
             return res(act("pilot_stop"), say = "")
         }
 
+        // 3c. Human Companion PA: Mirror Eye (front camera), Unlock Greeting, Daily Brief, Emails & Apna/WorkIndia Jobs
+        if (hasSub("dekho main kya kar", "samne dekho", "mujhe dekho", "human look", "mirror eye", "camera se dekho", "सामने देखो", "मुझे देखो")) {
+            return res(act("human_look"), say = "")
+        }
+        if (hasSub("unlock greeting", "hello greeting", "phone khulte hi")) {
+            return res(act("human_unlock").put("enabled", !hasWord("off", "band", "disable", "बंद")), say = "")
+        }
+        if (hasSub("daily brief", "mera brief", "brief sunao", "aaj kya aaya", "subah ki report", "phone update", "mera update", "आज क्या आया")) {
+            return res(act("daily_brief"), say = "")
+        }
+        if (hasWord("email", "emails", "gmail", "mail", "mails", "ईमेल") &&
+            hasWord("batao", "dikhao", "show", "read", "check", "kitne", "kya", "mere", "new", "naye", "aaya", "aaye", "बताओ", "दिखाओ", "कितने", "आए")) {
+            return res(act("email_inbox"), say = "")
+        }
+        if ((hasWord("apna", "workindia", "job", "jobs", "जॉब") &&
+                hasWord("batao", "dikhao", "show", "available", "alert", "alerts", "notification", "aaya", "aaye", "koi", "kya", "check", "बताओ", "दिखाओ", "आई", "आए")) &&
+            !hasWord("search", "dhundo", "khojo", "सर्च", "ढूंढो", "hr", "resume", "cover", "interview")) {
+            return res(act("jobs_inbox"), say = "")
+        }
+        DailyBrief.humanCheckInReply(normRaw, userName, lang)?.let { warmReply ->
+            return reply(warmReply)
+        }
+
         // 4. Offline natural-language scheduler (no API key needed!)
         val isTeachPhrase = t.startsWith("jab main") || t.startsWith("whenever i say") || t.startsWith("जब मैं") ||
             t.startsWith("seekho") || t.startsWith("sikho") || t.startsWith("सीखो")
