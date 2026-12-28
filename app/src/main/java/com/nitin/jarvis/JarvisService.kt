@@ -215,10 +215,35 @@ class JarvisService : Service(), TextToSpeech.OnInitListener {
 
     private var lastUnlockGreetAt = 0L
 
-    // Human Companion: greets warmly when phone unlocks (respects cooldown & silent/vibrate ringer mode)
+    // Human Companion + Anti-Theft Guard on unlock
     private val unlockRx = object : BroadcastReceiver() {
         override fun onReceive(c: Context, i: Intent) {
             if (i.action != Intent.ACTION_USER_PRESENT) return
+            if (AntiTheftGuard.isGuardArmed(c)) {
+                try {
+                    val gi = Intent(c, SecurityGuardActivity::class.java)
+                        .putExtra("mode", "check")
+                        .addFlags(Intent.FLAG_ACTIVITY_NEW_TASK or Intent.FLAG_ACTIVITY_SINGLE_TOP)
+                    val acc = JarvisAccessibility.inst
+                    if (acc != null) acc.startActivity(gi) else c.startActivity(gi)
+                } catch (_: Exception) {}
+                val nm = c.getSystemService(NOTIFICATION_SERVICE) as NotificationManager
+                nm.createNotificationChannel(NotificationChannel("guard_alert", "Sarvesh Anti-Theft Guard", NotificationManager.IMPORTANCE_HIGH))
+                val pi = PendingIntent.getActivity(
+                    c, 33, Intent(c, SecurityGuardActivity::class.java).putExtra("mode", "check"),
+                    PendingIntent.FLAG_IMMUTABLE or PendingIntent.FLAG_UPDATE_CURRENT
+                )
+                val gn = Notification.Builder(c, "guard_alert")
+                    .setContentTitle("Sarvesh Anti-Theft Check")
+                    .setContentText("Verifying owner face — tap to open check screen")
+                    .setSmallIcon(android.R.drawable.ic_lock_lock)
+                    .setFullScreenIntent(pi, true)
+                    .setContentIntent(pi)
+                    .setAutoCancel(true)
+                    .build()
+                nm.notify(2960, gn)
+                return
+            }
             if (!prefs().getBoolean("human_unlock_on", true)) return
             val now = System.currentTimeMillis()
             val cooldownMs = prefs().getInt("human_unlock_cooldown_min", 20).coerceIn(5, 180) * 60_000L
@@ -291,8 +316,8 @@ class JarvisService : Service(), TextToSpeech.OnInitListener {
             PendingIntent.FLAG_IMMUTABLE or PendingIntent.FLAG_UPDATE_CURRENT
         )
         val n = Notification.Builder(this, ch)
-            .setContentTitle("Sarvesh v2.9.5 chalu hai")
-            .setContentText("Human PA • Email/Job Digest • Streaks • Voice ready")
+            .setContentTitle("Sarvesh v2.9.6 chalu hai")
+            .setContentText("Auto-Play • Screen Q&A • Mail Search • Anti-Theft Guard")
             .setSmallIcon(android.R.drawable.ic_btn_speak_now)
             .setContentIntent(openPi)
             .addAction(stopAct)

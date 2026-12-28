@@ -172,14 +172,63 @@ object Local {
         if (hasSub("daily brief", "mera brief", "brief sunao", "aaj kya aaya", "subah ki report", "phone update", "mera update", "आज क्या आया")) {
             return res(act("daily_brief"), say = "")
         }
-        if (hasWord("email", "emails", "gmail", "mail", "mails", "ईमेल") &&
-            hasWord("batao", "dikhao", "show", "read", "check", "kitne", "kya", "mere", "new", "naye", "aaya", "aaye", "बताओ", "दिखाओ", "कितने", "आए")) {
-            return res(act("email_inbox"), say = "")
+        // 3c2. Anti-Theft Face Guard, Intruder Photos, Siren & Live GPS Location
+        if (hasSub("anti theft", "anti-theft", "security guard", "face guard", "chor guard", "chor ki photo", "chor photo", "intruder", "phone chori", "chori ho", "face lock")) {
+            return res(act("security_guard"), say = "")
+        }
+        if ((hasWord("siren", "सायरन") && hasWord("band", "stop", "off", "roko", "बंद", "रोको")) || hasSub("stop alarm", "alarm band")) {
+            return res(act("siren_off"), say = "")
+        }
+        if (hasWord("siren", "सायरन") || (hasWord("alarm", "अलार्म") && hasWord("bajao", "ring", "loud", "बजाओ"))) {
+            return res(act("siren_on"), say = "")
+        }
+        if (hasSub("meri location", "phone location", "phone kahan", "locate phone", "gps location", "current location", "mera phone kahan", "लोकेशन बताओ", "फोन कहाँ")) {
+            return res(act("get_location"), say = "")
+        }
+
+        // 3d. Smart Email Search ("mail mein saare upwork ke e-mail lakar do", "gmail par invoice search karo", "upwork ke mails dikhao")
+        val hasMailWord = hasWord("email", "emails", "e-mail", "e-mails", "gmail", "mail", "mails", "ईमेल", "मेल")
+        if (hasMailWord && (hasWord("batao", "dikhao", "show", "read", "check", "kitne", "kya", "mere", "new", "naye", "aaya", "aaye", "search", "dhundo", "khojo", "laao", "lao", "nikalo", "find", "list", "बताओ", "दिखाओ", "कितने", "आए", "सर्च", "ढूंढो", "लाकर", "लाओ", "निकालो") || hasSub("lakar do", "la kar do", "rakh do", "rak de", "rakh de", "screen par"))) {
+            val mailNoise = fill + setOf(
+                "email", "emails", "e-mail", "e-mails", "gmail", "mail", "mails", "ईमेल", "मेल",
+                "saare", "sare", "sab", "sabhi", "all", "new", "naye", "batao", "dikhao", "show", "read",
+                "check", "kitne", "kya", "search", "dhundo", "khojo", "laao", "lao", "lakar", "la", "kar",
+                "nikalo", "find", "list", "from", "with", "screen", "rakh", "rak", "vo", "wo", "woh", "ye",
+                "yah", "de", "do", "hai", "hain", "aaya", "aaye", "mai", "mein", "me", "bhi", "inbox", "in",
+                "बताओ", "दिखाओ", "कितने", "आए", "सर्च", "ढूंढो", "लाकर", "लाओ", "निकालो", "सारे", "सभी"
+            )
+            val mailQuery = normRaw.lowercase(Locale.ROOT)
+                .replace(Regex("e-mails?"), "email")
+                .replace(punct, " ")
+                .split(Regex("\\s+"))
+                .filter { it.length >= 2 && it !in mailNoise }
+                .joinToString(" ")
+                .trim()
+            return if (mailQuery.isNotBlank()) {
+                res(act("email_search").put("query", mailQuery), say = "")
+            } else {
+                res(act("email_inbox"), say = "")
+            }
         }
         if ((hasWord("apna", "workindia", "job", "jobs", "जॉब") &&
                 hasWord("batao", "dikhao", "show", "available", "alert", "alerts", "notification", "aaya", "aaye", "koi", "kya", "check", "बताओ", "दिखाओ", "आई", "आए")) &&
             !hasWord("search", "dhundo", "khojo", "सर्च", "ढूंढो", "hr", "resume", "cover", "interview")) {
             return res(act("jobs_inbox"), say = "")
+        }
+
+        // 3e. Generic in-app search ("whatsapp mein ravi search karo", "workindia mein driver dhundo", "apna mein helper lakar do")
+        val appSearchRx = Regex(
+            "^([a-zA-Z][a-zA-Z0-9 ]{1,18}?)\\s+(?:mein|me|mai|par|pe|in)\\s+(.+?)\\s+(?:search|dhundo|dhoondo|khojo|lakar\\s+do|la\\s+kar\\s+do|lao|laao|dikhao|nikalo)(?:\\s+(?:karo|kar|do|de))?$",
+            RegexOption.IGNORE_CASE
+        )
+        appSearchRx.find(normRaw.trim())?.let { m ->
+            val appName = m.groupValues[1].trim()
+            val aLow = appName.lowercase(Locale.ROOT)
+            val q = m.groupValues[2].trim().replace(Regex("^(?:saare|sare|sab|all)\\s+", RegexOption.IGNORE_CASE), "").trim()
+            val skipApps = setOf("youtube", "google", "mail", "gmail", "email", "naukri", "linkedin", "indeed", "internshala", "duolingo", "matiks", "spotify", "screen", "chat", "claude", "chatgpt")
+            if (aLow !in skipApps && q.length >= 2 && !aLow.contains("mail")) {
+                return res(act("app_search").put("app", appName).put("query", q), say = "")
+            }
         }
         DailyBrief.humanCheckInReply(normRaw, userName, lang)?.let { warmReply ->
             return reply(warmReply)
@@ -457,7 +506,15 @@ object Local {
         // 13. Accessibility guided screen agent (with safety guard inside Actions/JarvisAccessibility)
         if (hasSub("screenshot", "स्क्रीनशॉट", "स्क्रीन शॉट")) return res(act("screenshot"))
         if (hasSub("lock kar", "लॉक कर", "screen lock", "स्क्रीन लॉक", "phone lock")) return res(act("lock"))
-        if (hasSub("screen padh", "read screen", "screen par kya", "kya dikh raha", "स्क्रीन पढ़", "स्क्रीन पढ", "स्क्रीन पर क्या")) return res(act("read_screen"), say = "")
+        if (hasSub(
+                "screen padh", "read screen", "screen par kya", "kya dikh raha",
+                "screen par sawal", "sawal jawab", "sawal ka jawab", "is sawal ka jawab",
+                "iska jawab", "screen solve", "mcq solve", "answer this", "explain screen",
+                "स्क्रीन पढ़", "स्क्रीन पढ", "स्क्रीन पर क्या", "सवाल जवाब", "सवाल का जवाब"
+            ) || (hasWord("screen", "स्क्रीन") && hasWord("jawab", "answer", "solve", "explain", "जवाब"))) {
+            val tapIt = hasSub("tap", "daba", "click", "select", "दबा", "क्लिक")
+            return res(act("screen_qa").put("question", raw.trim()).put("tap_answer", tapIt), say = "")
+        }
         if (hasWord("scroll", "स्क्रॉल")) return res(act("scroll").put("dir", if (hasWord("up", "upar", "ऊपर")) "up" else "down"))
         if (hasWord("tap", "click", "dabao", "press", "क्लिक", "टैप", "दबाओ")) {
             val q = rest(t, setOf("tap", "click", "dabao", "press", "button", "क्लिक", "टैप", "दबाओ", "बटन"))

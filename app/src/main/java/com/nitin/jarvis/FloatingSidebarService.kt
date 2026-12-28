@@ -244,16 +244,25 @@ class FloatingSidebarService : Service() {
             val r = StreakPilot.startSingle(this, "matiks") { m -> JarvisService.speakAlert?.invoke(m); JarvisService.log?.invoke(m) }
             Toast.makeText(this, r.removePrefix("=").removePrefix("!"), Toast.LENGTH_SHORT).show()
         }
-        barBtn("Read Screen") {
+        barBtn("Answer Screen (Q&A)") {
             setExpanded(false)
             val acc = JarvisAccessibility.inst
             if (acc == null) {
                 Toast.makeText(this, "Accessibility OFF/disconnected!", Toast.LENGTH_SHORT).show()
             } else {
-                val sum = acc.screenSummary().ifBlank { "Screen text read nahi hua." }
-                JarvisService.speakAlert?.invoke(Brain.spoken(sum))
-                Toast.makeText(this, sum.take(120), Toast.LENGTH_LONG).show()
+                val lg = getSharedPreferences("j", MODE_PRIVATE).getString("lang", "hinglish") ?: "hinglish"
+                Toast.makeText(this, "Screen padhkar jawab nikal raha hoon…", Toast.LENGTH_SHORT).show()
+                Thread {
+                    val res = ScreenQa.answerLive(this, "", acc, lg, tapAnswerIfFound = false)
+                    JarvisService.speakAlert?.invoke(Brain.spoken(res.say))
+                    JarvisService.log?.invoke(if (res.detail.isNotBlank()) "${res.say}\n\n${res.detail}" else res.say)
+                    h.post { Toast.makeText(this, res.say.take(150), Toast.LENGTH_LONG).show() }
+                }.start()
             }
+        }
+        barBtn("Anti-Theft Guard", UiTheme.SOFT_RED, UiTheme.RED) {
+            setExpanded(false)
+            startActivity(Intent(this, SecurityGuardActivity::class.java).addFlags(Intent.FLAG_ACTIVITY_NEW_TASK))
         }
         stopBtn = barBtn("Stop Active Pilot", UiTheme.AMBER, UiTheme.WHITE) {
             StreakPilot.stop()

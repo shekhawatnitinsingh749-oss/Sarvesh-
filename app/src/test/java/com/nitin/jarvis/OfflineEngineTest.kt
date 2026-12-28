@@ -302,7 +302,7 @@ class OfflineEngineTest {
 
         // Guided screen agent + Safety Guard
         val read = Local.parse("screen par kya hai", "hinglish")!!
-        assertEquals("read_screen", read.getJSONArray("actions").getJSONObject(0).getString("type"))
+        assertEquals("screen_qa", read.getJSONArray("actions").getJSONObject(0).getString("type"))
 
         val tapNext = Local.parse("next dabao", "hinglish")!!
         assertEquals("click", tapNext.getJSONArray("actions").getJSONObject(0).getString("type"))
@@ -541,4 +541,96 @@ class OfflineEngineTest {
         assertEquals("human_unlock", unlockOff.getJSONArray("actions").getJSONObject(0).getString("type"))
         assertFalse(unlockOff.getJSONArray("actions").getJSONObject(0).getBoolean("enabled"))
     }
+
+    @Test
+    fun v296AutoPlayScreenQaMailSearchAndAntiTheftGuard() {
+        Pending.draft = null
+        Pending.action = null
+        ContextTracker.clear()
+
+        // 1. Upgraded Matiks solver: split-node tokens, missing operand, 3-term PEMDAS, %, fractions & word math
+        val split = StreakPilot.extractAndSolveMath(listOf("Score 10", "14", "+", "19", "?"))!!
+        assertEquals("33", split.answerText)
+        val missL = StreakPilot.extractAndSolveMath(listOf("? + 7 = 15"))!!
+        assertEquals("8", missL.answerText)
+        val missR = StreakPilot.extractAndSolveMath(listOf("18 - ? = 11"))!!
+        assertEquals("7", missR.answerText)
+        val pemdas = StreakPilot.extractAndSolveMath(listOf("5 + 3 × 2"))!!
+        assertEquals("11", pemdas.answerText)
+        val pct = StreakPilot.extractAndSolveMath(listOf("20% of 150"))!!
+        assertEquals("30", pct.answerText)
+        val half = StreakPilot.extractAndSolveMath(listOf("Half of 50"))!!
+        assertEquals("25", half.answerText)
+        val dbl = StreakPilot.extractAndSolveMath(listOf("Double 18"))!!
+        assertEquals("36", dbl.answerText)
+        val wmul = StreakPilot.extractAndSolveMath(listOf("12 times 8"))!!
+        assertEquals("96", wmul.answerText)
+        val frac = StreakPilot.extractAndSolveMath(listOf("3/4 ? 1/2"))!!
+        assertEquals(">", frac.answerText)
+
+        // 2. Offline Duolingo vocab solver
+        assertEquals("Water", ScreenQa.solveOfflineQuiz(listOf("Translate: paani"), listOf("Book", "Water", "House")))
+        assertEquals("Hello", ScreenQa.solveOfflineQuiz(listOf("Select meaning of Hola"), listOf("Dog", "Hello", "Bread")))
+        assertEquals("पानी", ScreenQa.solveOfflineQuiz(listOf("Translate 'water'"), listOf("घर", "पानी", "चाय")))
+
+        // 3. Real Screen Q&A (NEVER returns "Screen summary screen par hai!")
+        val qaMath = ScreenQa.answerOffline("is sawal ka jawab do", "Matiks", listOf("Timer 10", "12 × 6 = ?"), listOf("64", "72", "84"), "hinglish")
+        assertTrue(qaMath.say.contains("72"))
+        assertEquals("72", qaMath.suggestedTap)
+        assertFalse(qaMath.say.lowercase().contains("screen summary"))
+
+        val qaContent = ScreenQa.answerOffline("screen par kya likha hai", "Gmail", listOf("Upwork", "New invite for Android job", "Budget $500"), listOf("Reply"), "hinglish")
+        assertTrue(qaContent.say.contains("Upwork"))
+        assertFalse(qaContent.say.lowercase().contains("screen summary"))
+
+        // 4. Screen Q&A + Upwork Email Search + Generic App Search routing
+        val sqa = Local.parse("screen par sawal ka jawab do", "hinglish")!!
+        assertEquals("screen_qa", sqa.getJSONArray("actions").getJSONObject(0).getString("type"))
+
+        val upwork = Local.parse("mail mai sare upwork ke e-mail lakar do vo screen per lakar rak de", "hinglish")!!
+        val uwAct = upwork.getJSONArray("actions").getJSONObject(0)
+        assertEquals("email_search", uwAct.getString("type"))
+        assertEquals("upwork", uwAct.getString("query"))
+
+        val appSrch = Local.parse("whatsapp mein ravi search karo", "hinglish")!!
+        val asAct = appSrch.getJSONArray("actions").getJSONObject(0)
+        assertEquals("app_search", asAct.getString("type"))
+        assertEquals("whatsapp", asAct.getString("app").lowercase())
+        assertEquals("ravi", asAct.getString("query"))
+
+        // DailyBrief entry filter check
+        val entries = listOf(
+            BriefEntry("email", "Gmail", "com.google.android.gm", "Upwork Alert", "New contract message", 100L, false),
+            BriefEntry("email", "Gmail", "com.google.android.gm", "Amazon", "Order shipped", 200L, false)
+        )
+        val filtered = DailyBrief.filterEntries(entries, "upwork", "email")
+        assertEquals(1, filtered.size)
+        assertEquals("Upwork Alert", filtered[0].title)
+
+        // 5. Anti-Theft Guard routing, salted SHA-256 PIN, cosine face match, and trusted SMS verification
+        val guard = Local.parse("anti theft guard kholo", "hinglish")!!
+        assertEquals("security_guard", guard.getJSONArray("actions").getJSONObject(0).getString("type"))
+        val loc = Local.parse("meri location batao", "hinglish")!!
+        assertEquals("get_location", loc.getJSONArray("actions").getJSONObject(0).getString("type"))
+        val srnOn = Local.parse("siren bajao", "hinglish")!!
+        assertEquals("siren_on", srnOn.getJSONArray("actions").getJSONObject(0).getString("type"))
+        val srnOff = Local.parse("siren band karo", "hinglish")!!
+        assertEquals("siren_off", srnOff.getJSONArray("actions").getJSONObject(0).getString("type"))
+
+        val hash = AntiTheftGuard.hashPin("4826", "testsalt")
+        assertTrue(AntiTheftGuard.verifyPin("4826", "testsalt", hash))
+        assertFalse(AntiTheftGuard.verifyPin("1111", "testsalt", hash))
+
+        val v1 = AntiTheftGuard.normalizeVector(floatArrayOf(1f, 2f, 3f, 4f))
+        val vSame = AntiTheftGuard.normalizeVector(floatArrayOf(2f, 4f, 6f, 8f))
+        val vOpp = AntiTheftGuard.normalizeVector(floatArrayOf(4f, 3f, 2f, 1f))
+        assertTrue(AntiTheftGuard.cosineSimilarity(v1, vSame) > 0.99f)
+        assertTrue(AntiTheftGuard.cosineSimilarity(v1, vOpp) < 0.0f)
+
+        assertEquals("locate", AntiTheftGuard.parseRemoteSmsCommand("+919876543210", "9876543210", "SARVESH LOCATE", "SARVESH"))
+        assertEquals("siren", AntiTheftGuard.parseRemoteSmsCommand("+919876543210", "09876543210", "sarvesh siren", "SARVESH"))
+        assertNull(AntiTheftGuard.parseRemoteSmsCommand("+919999999999", "9876543210", "SARVESH LOCATE", "SARVESH"))
+        assertNull(AntiTheftGuard.parseRemoteSmsCommand("+919876543210", "9876543210", "hello bhai", "SARVESH"))
+    }
 }
+

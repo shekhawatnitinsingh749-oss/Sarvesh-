@@ -913,6 +913,81 @@ object Actions {
                     val (say, det) = DailyBrief.formatDigest(c, "email", lang)
                     "=" + if (det.isNotBlank()) "$say$DETAIL_SEP$det" else say
                 }
+                "email_search" -> {
+                    val q = a.optString("query").trim()
+                    val (say, det) = DailyBrief.formatSearch(c, q, "email", lang)
+                    val mailPkgs = listOf(
+                        "com.google.android.gm",
+                        "com.microsoft.office.outlook",
+                        "com.yahoo.mobile.client.android.mail",
+                        "com.samsung.android.email.provider",
+                        "com.zoho.mail"
+                    )
+                    val chosenPkg = mailPkgs.firstOrNull { c.packageManager.getLaunchIntentForPackage(it) != null }
+                    if (chosenPkg != null && q.isNotBlank()) {
+                        c.packageManager.getLaunchIntentForPackage(chosenPkg)?.let { launch(c, it) }
+                        if (acc != null) {
+                            acc.searchInApp(setOf(chosenPkg), q) { ok, diag ->
+                                JarvisService.log?.invoke(if (ok) "Mail search done: '$q' ($diag)" else "Mail opened — '$q' search manual karein ($diag)")
+                            }
+                        }
+                        val openNote = if (acc != null) m(" Gmail/Mail khol kar '$q' search kar raha hoon!", " मेल खोलकर '$q' सर्च कर रहा हूँ!")
+                        else m(" Mail khol diya hai — auto-search ke liye Accessibility ON karo.", " मेल खोल दिया है।")
+                        "=" + "$say$openNote" + (if (det.isNotBlank()) "$DETAIL_SEP$det" else "")
+                    } else {
+                        "=" + if (det.isNotBlank()) "$say$DETAIL_SEP$det" else say
+                    }
+                }
+                "app_search" -> {
+                    val appName = a.optString("app").trim()
+                    val q = a.optString("query").trim()
+                    val resolved = Match.app(c, appName)
+                    val pkg = resolved?.second
+                    val li = if (pkg != null) c.packageManager.getLaunchIntentForPackage(pkg) else null
+                    if (li == null || pkg == null) {
+                        "!" + m("$appName app phone par nahi mila.", "$appName ऐप नहीं मिला।")
+                    } else {
+                        ContextTracker.recordApp(resolved.first)
+                        launch(c, li)
+                        if (acc != null && q.isNotBlank()) {
+                            acc.searchInApp(setOf(pkg), q) { ok, diag ->
+                                JarvisService.log?.invoke(if (ok) "${resolved.first} mein '$q' search ho gaya ($diag)" else "${resolved.first} khul gaya — '$q' search manual karein.")
+                            }
+                            "=" + m("${resolved.first} khol kar '$q' search kar raha hoon!", "${resolved.first} खोलकर '$q' सर्च कर रहा हूँ!")
+                        } else {
+                            "=" + m("${resolved.first} khol diya hai — auto-search ke liye Accessibility ON karo.", "${resolved.first} खोल दिया है।")
+                        }
+                    }
+                }
+                "security_guard" -> {
+                    launch(c, Intent(c, SecurityGuardActivity::class.java).putExtra("mode", "dashboard"))
+                    val st = if (AntiTheftGuard.isGuardArmed(c)) "ARMED" else "Setup / Disarmed"
+                    "=" + m("Anti-Theft Face Guard khol diya ($st)!", "एंटी-थेफ्ट फेस गार्ड खोल दिया ($st)!")
+                }
+                "siren_on" -> {
+                    AntiTheftGuard.startSiren(c.applicationContext)
+                    "=" + m("Emergency Siren chalu ho gaya! Band karne ke liye 'siren band' kaho ya Guard kholo.", "सायरन चालू हो गया!")
+                }
+                "siren_off" -> {
+                    if (AntiTheftGuard.hasPin(c)) {
+                        launch(c, Intent(c, SecurityGuardActivity::class.java).putExtra("mode", "dashboard"))
+                        "=" + m("PIN set hai — Guard screen par Owner PIN daal kar siren band karein.", "PIN डालकर सायरन बंद करें।")
+                    } else {
+                        AntiTheftGuard.stopSiren()
+                        "=" + m("Siren band kar diya.", "सायरन बंद कर दिया।")
+                    }
+                }
+                "get_location" -> {
+                    val last = AntiTheftGuard.getBestLastLocation(c)
+                    val txt = AntiTheftGuard.formatLocationText(c, last)
+                    (c.getSystemService(Context.CLIPBOARD_SERVICE) as ClipboardManager)
+                        .setPrimaryClip(ClipData.newPlainText("sarvesh_location", txt))
+                    if (last != null) {
+                        "=" + m("Phone ki location aur Google Maps link screen par hai (copy bhi ho gaya)!", "फोन की लोकेशन स्क्रीन पर है!") + DETAIL_SEP + txt
+                    } else {
+                        "=" + txt
+                    }
+                }
                 "jobs_inbox" -> {
                     val (say, det) = DailyBrief.formatDigest(c, "job", lang)
                     "=" + if (det.isNotBlank()) "$say$DETAIL_SEP$det" else say
@@ -996,7 +1071,7 @@ object Actions {
                         )
                     } else {
                         val styleIdx = when (kind) { "logo" -> MediaStudio.STYLE_MINIMAL; "wallpaper" -> MediaStudio.STYLE_NEON; else -> MediaStudio.STYLE_CRIMSON }
-                        val bmp = MediaStudio.generateGraphic(prompt, "Created offline with Sarvesh V2.9.4", styleIdx, ratioIdx)
+                        val bmp = MediaStudio.generateGraphic(prompt, "Created offline with Sarvesh V2.9.6", styleIdx, ratioIdx)
                         val savedFile = MediaStudio.saveToAppFiles(c, bmp, kind)
                         val galleryUri = MediaStudio.saveToGallery(c, bmp, prompt)
                         bmp.recycle()
@@ -1070,12 +1145,13 @@ object Actions {
                     else if (acc.typeText(txt)) "=" + m("Type kar diya!", "टाइप कर दिया!")
                     else "=" + m("Input box nahi mila — text clipboard par copy hai, paste kar do.", "इनपुट बॉक्स नहीं मिला — टेक्स्ट क्लिपबोर्ड पर कॉपी है, पेस्ट कर दीजिए।")
                 }
-                "read_screen" -> {
+                "read_screen", "screen_qa" -> {
                     if (acc == null) off()
                     else {
-                        val sum = acc.screenSummary().ifBlank { acc.screenText().take(400) }
-                        if (sum.isBlank()) "=" + m("Screen par kuch nahi dikha", "स्क्रीन पर कुछ नहीं दिखा")
-                        else "=" + m("Screen summary screen par hai!", "स्क्रीन समरी स्क्रीन पर है!") + DETAIL_SEP + sum
+                        val q = a.optString("question")
+                        val tapIt = a.optBoolean("tap_answer", false)
+                        val ans = ScreenQa.answerLive(c, q, acc, lang, tapAnswerIfFound = tapIt)
+                        "=" + if (ans.detail.isNotBlank()) "${ans.say}$DETAIL_SEP${ans.detail}" else ans.say
                     }
                 }
                 else -> "!" + m("Ye kaam mujhe nahi aata", "यह काम मुझे नहीं आता")

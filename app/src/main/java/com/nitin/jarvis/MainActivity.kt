@@ -1724,6 +1724,30 @@ class MainActivity : Activity() {
             Toast.makeText(this, "Local email/job digest cleared!", Toast.LENGTH_SHORT).show()
         }, LinearLayout.LayoutParams(-1, dp(36)).apply { topMargin = dp(6) })
 
+        // === 8b3. ANTI-THEFT FACE GUARD & LOST PHONE ===
+        val cGuard = studioCard(sp, R.drawable.ic_shield, "Anti-Theft Face Guard", "Face Check • Siren • Intruder Photo • GPS • Trusted SMS")
+        val guardState = if (AntiTheftGuard.isGuardArmed(this)) "ARMED • Protecting unlock" else "Disarmed • Set PIN + Enroll Face to arm"
+        cGuard.addView(TextView(this).apply {
+            text = "Status: $guardState  •  Events: ${AntiTheftGuard.listEvents(this@MainActivity).size}"
+            textSize = 11.5f; setTextColor(UiTheme.MUTED)
+        })
+        twoCol(cGuard,
+            actionBtn("Open Face Guard", UiTheme.RED, UiTheme.WHITE) {
+                startActivity(Intent(this, SecurityGuardActivity::class.java).putExtra("mode", "dashboard"))
+            },
+            actionBtn("Phone Location", UiTheme.EMERALD, UiTheme.WHITE) {
+                showChat(); process("meri location batao")
+            }
+        )
+        twoCol(cGuard,
+            actionBtn("Enroll Owner Face") {
+                startActivity(Intent(this, SecurityGuardActivity::class.java).putExtra("mode", "enroll"))
+            },
+            actionBtn("Upwork Mail Demo") {
+                showChat(); process("mail mein saare upwork ke email lakar do")
+            }
+        )
+
         // === 8c. SELF-LEARNING & CUSTOM RULES ===
         val cSelf = studioCard(sp, R.drawable.ic_bolt, "Self-Learning & Custom Rules", "Bol kar apna rule sikhao ya setting badlo")
         rulesCountTv = TextView(this).apply {
@@ -1814,6 +1838,10 @@ class MainActivity : Activity() {
         }
         val chipRow = LinearLayout(this).apply { orientation = LinearLayout.HORIZONTAL }
         val chips = listOf(
+            "Guard" to "anti theft guard",
+            "Location" to "meri location batao",
+            "Upwork Mail" to "mail mein saare upwork ke email lakar do",
+            "Screen Q&A" to "screen par sawal ka jawab do",
             "Brief" to "daily brief",
             "Look" to "dekho main kya kar raha hoon",
             "Jobs" to "jobs batao",

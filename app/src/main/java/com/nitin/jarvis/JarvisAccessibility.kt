@@ -331,8 +331,64 @@ class JarvisAccessibility : AccessibilityService() {
         return ok
     }
 
-    // Exact numeric/symbol choice button tap for Matiks-style math screens
-    fun clickExactAnswer(
+    // Walks up to 4 ancestors looking for clickable container (handles Compose/Flutter/React Native games!)
+    private fun clickOrTapDeep(n0: AccessibilityNodeInfo?, allowGesture: Boolean = true): Boolean {
+        if (n0 == null) return false
+        if (n0.isClickable && n0.isEnabled && n0.performAction(AccessibilityNodeInfo.ACTION_CLICK)) {
+            return true
+        }
+        var n = n0.parent
+        var depth = 0
+        while (n != null && depth < 5) {
+            if (n.isClickable && n.isEnabled && n.performAction(AccessibilityNodeInfo.ACTION_CLICK)) {
+                return true
+            }
+            n = n.parent
+            depth++
+        }
+        return if (allowGesture) tapBounds(n0) else false
+    }
+
+    data class ScreenDump(
+        val pkg: String,
+        val lines: List<String>,
+        val clickables: List<String>,
+        val hasEditable: Boolean
+    )
+
+    fun collectScreenDump(targetPkgs: Set<String> = emptySet()): ScreenDump? {
+        val root = findWindowRoot(targetPkgs) ?: return null
+        val pkg = root.packageName?.toString().orEmpty()
+        if (pkg == packageName) return null
+        val lines = ArrayList<String>()
+        val seenLines = HashSet<String>()
+        val clickables = ArrayList<String>()
+        val seenClick = HashSet<String>()
+        var hasEdit = false
+        fun walk(n: AccessibilityNodeInfo?, depth: Int) {
+            if (n == null || depth > 32 || (lines.size > 80 && clickables.size > 40)) return
+            if (n.isVisibleToUser) {
+                if (n.isEditable && n.isEnabled) hasEdit = true
+                val txt = n.text?.toString()?.trim().orEmpty()
+                val cd = n.contentDescription?.toString()?.trim().orEmpty()
+                val isClickLike = n.isClickable || n.parent?.isClickable == true
+                if (txt.isNotBlank() && seenLines.add(txt)) lines.add(txt)
+                if (cd.isNotBlank() && cd != txt && seenLines.add(cd)) lines.add(cd)
+                if (isClickLike && n.isEnabled) {
+                    val lbl = if (txt.isNotBlank()) txt else cd
+                    if (lbl.isNotBlank() && lbl.length <= 64 && seenClick.add(lbl.lowercase(Locale.ROOT))) {
+                        clickables.add(lbl)
+                    }
+                }
+            }
+            for (i in 0 until n.childCount) walk(n.getChild(i), depth + 1)
+        }
+        walk(root, 0)
+        return ScreenDump(pkg, lines, clickables, hasEdit)
+    }
+
+    // Flexible exact/normalized option tapper for Duolingo word-bank tiles, MCQs & Matiks buttons
+    fun tapGameOption(
         answerText: String,
         targetPkgs: Set<String>,
         isBlocked: (String) -> Boolean
@@ -340,33 +396,241 @@ class JarvisAccessibility : AccessibilityService() {
         val want = answerText.trim().lowercase(Locale.ROOT)
         if (want.isBlank()) return false
         val root = findWindowRoot(targetPkgs) ?: return false
-        fun walk(n: AccessibilityNodeInfo?): AccessibilityNodeInfo? {
-            if (n == null) return null
-            val txt = n.text?.toString()?.trim()?.lowercase(Locale.ROOT).orEmpty()
-            val cd = n.contentDescription?.toString()?.trim()?.lowercase(Locale.ROOT).orEmpty()
-            val id = n.viewIdResourceName?.lowercase(Locale.ROOT).orEmpty()
-            val isMeta = id.contains("timer") || id.contains("score") || id.contains("clock") || id.contains("streak")
-            if (n.isVisibleToUser && n.isEnabled && !isMeta && (txt == want || cd == want) &&
-                !isBlocked("$txt $cd") && (n.isClickable || n.parent?.isClickable == true)) {
-                return n
+        var exactHit: AccessibilityNodeInfo? = null
+        var containsHit: AccessibilityNodeInfo? = null
+        fun walk(n: AccessibilityNodeInfo?, depth: Int) {
+            if (n == null || depth > 32) return
+            if (n.isVisibleToUser && n.isEnabled) {
+                val txt = n.text?.toString()?.trim()?.lowercase(Locale.ROOT).orEmpty()
+                val cd = n.contentDescription?.toString()?.trim()?.lowercase(Locale.ROOT).orEmpty()
+                val id = n.viewIdResourceName?.lowercase(Locale.ROOT).orEmpty()
+                val isMeta = id.contains("timer") || id.contains("score") || id.contains("clock") || id.contains("streak") || id.contains("heart")
+                if (!isMeta && !isBlocked("$txt $cd")) {
+                    if (txt == want || cd == want) {
+                        if (exactHit == null) exactHit = n
+                    } else if (containsHit == null && want.length >= 2 && (txt.contains(want) || cd.contains(want)) &&
+                        (txt.length <= want.length + 14 || cd.length <= want.length + 14)) {
+                        containsHit = n
+                    }
+                }
             }
-            for (i in 0 until n.childCount) walk(n.getChild(i))?.let { return it }
+            for (i in 0 until n.childCount) walk(n.getChild(i), depth + 1)
+        }
+        walk(root, 0)
+        val hit = exactHit ?: containsHit ?: return false
+        val ok = clickOrTapDeep(hit, allowGesture = true)
+        if (ok) lastActionDiag = "Tapped option '$answerText'"
+        return ok
+    }
+
+    // Exact numeric/symbol choice button tap for Matiks-style math screens
+    fun clickExactAnswer(
+        answerText: String,
+        targetPkgs: Set<String>,
+        isBlocked: (String) -> Boolean
+    ): Boolean = tapGameOption(answerText, targetPkgs, isBlocked)
+
+    // Taps digit-by-digit keypad keys (e.g. "144" -> '1','4','4', then OK/=/Submit/Check)
+    fun tapKeypadSequence(
+        answerText: String,
+        targetPkgs: Set<String>,
+        isBlocked: (String) -> Boolean,
+        onDone: (Boolean) -> Unit
+    ) {
+        val clean = answerText.trim()
+        if (clean.isEmpty() || !clean.all { it.isDigit() || it == '-' || it == '.' }) {
+            onDone(false)
+            return
+        }
+        val h = android.os.Handler(android.os.Looper.getMainLooper())
+        val chars = clean.toList()
+        var idx = 0
+        fun step() {
+            if (idx < chars.size) {
+                val ch = chars[idx].toString()
+                val ok = tapGameOption(ch, targetPkgs, isBlocked)
+                if (!ok) {
+                    onDone(false)
+                    return
+                }
+                idx++
+                h.postDelayed({ step() }, 150L)
+            } else {
+                // Optional submit/enter button
+                val submitLabels = setOf("=", "ok", "okay", "submit", "check", "enter", "done", "next", "✓", "✔", "↵")
+                clickSafeButtonFiltered(submitLabels, targetPkgs, isBlocked)
+                lastActionDiag = "Keypad entered '$clean'"
+                onDone(true)
+            }
+        }
+        step()
+    }
+
+    // Types answer into Duolingo/quiz EditText and optionally clicks Check/Submit
+    fun typeGameAnswer(text: String, targetPkgs: Set<String>, autoCheck: Boolean, isBlocked: (String) -> Boolean): Boolean {
+        val root = findWindowRoot(targetPkgs) ?: return false
+        var target = root.findFocus(AccessibilityNodeInfo.FOCUS_INPUT)
+        if (target == null || !target.isEditable) {
+            fun findEdit(n: AccessibilityNodeInfo?): AccessibilityNodeInfo? {
+                if (n == null) return null
+                if (n.isEditable && n.isEnabled && n.isVisibleToUser) return n
+                for (i in 0 until n.childCount) findEdit(n.getChild(i))?.let { return it }
+                return null
+            }
+            target = findEdit(root)
+        }
+        val field = target ?: return false
+        field.performAction(AccessibilityNodeInfo.ACTION_FOCUS)
+        field.performAction(AccessibilityNodeInfo.ACTION_CLICK)
+        val args = Bundle().apply {
+            putCharSequence(AccessibilityNodeInfo.ACTION_ARGUMENT_SET_TEXT_CHARSEQUENCE, text)
+        }
+        val typed = field.performAction(AccessibilityNodeInfo.ACTION_SET_TEXT, args)
+        if (typed && autoCheck) {
+            val checkLabels = setOf("check", "submit", "done", "continue", "जाँचें", "चेक")
+            clickSafeButtonFiltered(checkLabels, targetPkgs, isBlocked)
+        }
+        if (typed) lastActionDiag = "Typed quiz answer '$text'"
+        return typed
+    }
+
+    // Searches inside ANY app (Gmail for "upwork", Outlook, WhatsApp, WorkIndia, Apna, Play Store, etc.)
+    fun searchInApp(targetPkgs: Set<String>, query: String, onDone: (Boolean, String) -> Unit) {
+        val q = query.trim()
+        if (q.isBlank()) {
+            onDone(false, "Empty query")
+            return
+        }
+        val h = android.os.Handler(android.os.Looper.getMainLooper())
+        var tries = 0
+        var openedSearch = false
+        var typed = false
+
+        fun findEditable(n: AccessibilityNodeInfo?): AccessibilityNodeInfo? {
+            if (n == null) return null
+            if (n.isEditable && n.isEnabled && n.isVisibleToUser) return n
+            for (i in 0 until n.childCount) findEditable(n.getChild(i))?.let { return it }
             return null
         }
-        val hit = walk(root) ?: return false
-        val ok = clickOrTap(hit, allowGesture = true)
-        if (ok) lastActionDiag = "Tapped math answer '$answerText'"
-        return ok
+
+        fun findSearchOpener(n: AccessibilityNodeInfo?): AccessibilityNodeInfo? {
+            if (n == null) return null
+            val txt = n.text?.toString()?.lowercase(Locale.ROOT)?.trim().orEmpty()
+            val cd = n.contentDescription?.toString()?.lowercase(Locale.ROOT)?.trim().orEmpty()
+            val id = n.viewIdResourceName?.lowercase(Locale.ROOT).orEmpty()
+            if (n.isVisibleToUser && n.isEnabled) {
+                val isSearchBar = id.contains("open_search") || id.contains("search_bar") ||
+                    id.contains("search_view") || id.contains("search_src") ||
+                    id.contains("action_search") || id.contains("menu_search") ||
+                    cd == "search" || cd.startsWith("search ") || cd.contains("search in mail") ||
+                    cd.contains("search mail") || txt.contains("search in mail") || txt == "search" ||
+                    txt.contains("search mail") || txt.contains("खोजें") || cd.contains("खोजें")
+                val isClear = id.contains("clear") || cd.contains("clear") || cd.contains("voice") || cd.contains("mic")
+                if (isSearchBar && !isClear && !isBlockedSensitiveClick("$txt $cd")) return n
+            }
+            for (i in 0 until n.childCount) findSearchOpener(n.getChild(i))?.let { return it }
+            return null
+        }
+
+        fun step() {
+            tries++
+            val root = findWindowRoot(targetPkgs)
+            val curPkg = root?.packageName?.toString().orEmpty()
+            if (root != null && (targetPkgs.isEmpty() || curPkg in targetPkgs)) {
+                val edit = findEditable(root)
+                if (edit != null && !typed) {
+                    edit.performAction(AccessibilityNodeInfo.ACTION_FOCUS)
+                    edit.performAction(AccessibilityNodeInfo.ACTION_CLICK)
+                    val args = Bundle().apply {
+                        putCharSequence(AccessibilityNodeInfo.ACTION_ARGUMENT_SET_TEXT_CHARSEQUENCE, q)
+                    }
+                    if (edit.performAction(AccessibilityNodeInfo.ACTION_SET_TEXT, args)) {
+                        typed = true
+                        // Submit search via IME action (API 30+) or clicking search suggestion
+                        if (Build.VERSION.SDK_INT >= 30) {
+                            val imeOk = edit.performAction(AccessibilityNodeInfo.AccessibilityAction.ACTION_IME_ENTER.id)
+                            if (imeOk) {
+                                lastActionDiag = "Searched '$q' in $curPkg"
+                                onDone(true, "Searched '$q' in $curPkg")
+                                return
+                            }
+                        }
+                        h.postDelayed({
+                            val r2 = findWindowRoot(targetPkgs)
+                            if (r2 != null) {
+                                val suggLabels = setOf(
+                                    q.lowercase(Locale.ROOT),
+                                    "search for \"$q\"".lowercase(Locale.ROOT),
+                                    "search for '$q'".lowercase(Locale.ROOT),
+                                    "search", "खोजें"
+                                )
+                                val submitted = clickSafeButtonFiltered(suggLabels, targetPkgs, ::isBlockedSensitiveClick)
+                                lastActionDiag = if (submitted) "Searched & opened '$q' in $curPkg" else "Typed '$q' in $curPkg search"
+                                onDone(true, lastActionDiag)
+                            } else {
+                                onDone(true, "Typed '$q' in $curPkg search")
+                            }
+                        }, 380L)
+                        return
+                    }
+                } else if (!openedSearch) {
+                    val opener = findSearchOpener(root)
+                    if (opener != null && clickOrTapDeep(opener, allowGesture = true)) {
+                        openedSearch = true
+                        h.postDelayed({ step() }, 450L)
+                        return
+                    }
+                }
+            }
+            if (tries < 14) {
+                h.postDelayed({ step() }, 380L)
+            } else {
+                onDone(false, "Search box nahi mila in $curPkg")
+            }
+        }
+        h.postDelayed({ step() }, 650L)
+    }
+
+    // API 30+ in-memory screenshot capture (zero disk save!) for Canvas/WebGL games & visual Q&A
+    fun captureScreenBitmap(onResult: (android.graphics.Bitmap?) -> Unit) {
+        if (Build.VERSION.SDK_INT < 30) {
+            onResult(null)
+            return
+        }
+        try {
+            takeScreenshot(
+                android.view.Display.DEFAULT_DISPLAY,
+                mainExecutor,
+                object : TakeScreenshotCallback {
+                    override fun onSuccess(screenshot: ScreenshotResult) {
+                        try {
+                            val hw = android.graphics.Bitmap.wrapHardwareBuffer(screenshot.hardwareBuffer, screenshot.colorSpace)
+                            val soft = hw?.copy(android.graphics.Bitmap.Config.ARGB_8888, false)
+                            screenshot.hardwareBuffer.close()
+                            onResult(soft)
+                        } catch (_: Exception) {
+                            onResult(null)
+                        }
+                    }
+                    override fun onFailure(errorCode: Int) {
+                        onResult(null)
+                    }
+                }
+            )
+        } catch (_: Exception) {
+            onResult(null)
+        }
     }
 
     fun snapshotForeground(targetPkgs: Set<String> = emptySet()): ForegroundSnapshot? {
         val root = findWindowRoot(targetPkgs) ?: return null
         val pkg = root.packageName?.toString().orEmpty()
+        if (pkg == packageName) return null
         val sb = StringBuilder()
         fun walk(n: AccessibilityNodeInfo?) {
-            if (n == null || sb.length > 2400) return
+            if (n == null || sb.length > 3500) return
             n.text?.let { if (it.isNotBlank()) sb.append(it).append('\n') }
-            n.contentDescription?.let { if (it.isNotBlank() && sb.length < 2200) sb.append('[').append(it).append("]\n") }
+            n.contentDescription?.let { if (it.isNotBlank() && sb.length < 3300) sb.append('[').append(it).append("]\n") }
             for (i in 0 until n.childCount) walk(n.getChild(i))
         }
         walk(root)

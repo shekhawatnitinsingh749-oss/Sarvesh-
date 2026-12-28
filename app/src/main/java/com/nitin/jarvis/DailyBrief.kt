@@ -161,6 +161,41 @@ object DailyBrief {
         c.getSharedPreferences(PREF, Context.MODE_PRIVATE).edit().clear().apply()
     }
 
+    // Pure JVM-testable filter for cached email/job notifications (e.g. query = "upwork")
+    fun filterEntries(entries: List<BriefEntry>, query: String, category: String? = null): List<BriefEntry> {
+        val q = query.trim().lowercase(Locale.ROOT)
+        if (q.isBlank()) return entries.filter { category == null || it.category == category }
+        val tokens = q.split(Regex("\\s+")).filter { it.length >= 2 }
+        return entries.filter { e ->
+            if (category != null && e.category != category) return@filter false
+            val hay = "${e.appLabel} ${e.title} ${e.body}".lowercase(Locale.ROOT)
+            hay.contains(q) || (tokens.isNotEmpty() && tokens.all { hay.contains(it) })
+        }
+    }
+
+    fun search(c: Context, query: String, category: String? = null): List<BriefEntry> =
+        filterEntries(list(c, category), query, category)
+
+    fun formatSearch(c: Context, query: String, category: String?, lang: String): Pair<String, String> {
+        val hits = search(c, query, category)
+        val hi = lang == "hi"
+        if (hits.isEmpty()) {
+            val nlNote = if (!SarveshNotificationListener.isEnabledInSettings(c)) {
+                if (hi) " Notification Access भी ON कीजिए।" else " Notification Access bhi ON kar dein."
+            } else ""
+            val msg = if (hi) "नोटिफिकेशन हिस्ट्री में '$query' का कोई अलर्ट नहीं मिला — सीधे Gmail सर्च खोल रहा हूँ।$nlNote"
+            else "Notification history mein '$query' ka alert nahi mila — ab seedha app mein search khol raha hoon.$nlNote"
+            return msg to ""
+        }
+        val df = SimpleDateFormat("d MMM, h:mm a", Locale.ENGLISH)
+        val say = if (hi) "'$query' से जुड़े ${hits.size} अलर्ट मिले — स्क्रीन पर हैं।"
+        else "'$query' ke ${hits.size} alerts mile hain — screen par rakh diye hain."
+        val det = hits.take(20).joinToString("\n\n") { e ->
+            "• [${e.appLabel}] (${df.format(Date(e.ts))})\n  ${e.title}\n  ${e.body}"
+        }
+        return say to det
+    }
+
     fun formatDigest(c: Context, category: String?, lang: String): Pair<String, String> {
         val items = list(c, category)
         val hi = lang == "hi"
