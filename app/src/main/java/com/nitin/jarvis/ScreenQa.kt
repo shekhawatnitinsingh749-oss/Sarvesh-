@@ -174,17 +174,107 @@ object ScreenQa {
         "gut" to listOf("अच्छा", "good"),
         "schlecht" to listOf("बुरा", "bad"),
         "ja" to listOf("हाँ", "हां", "yes"),
-        "nein" to listOf("नहीं", "no")
+        "nein" to listOf("नहीं", "no"),
+        "sport" to listOf("खेल", "स्पोर्ट", "sport"),
+        "hier" to listOf("यहाँ", "यहां", "here"),
+        "dort" to listOf("वहाँ", "वहां", "there"),
+        "tochter" to listOf("बेटी", "पुत्री", "daughter"),
+        "die tochter" to listOf("बेटी", "पुत्री", "daughter"),
+        "sohn" to listOf("बेटा", "पुत्र", "son"),
+        "der sohn" to listOf("बेटा", "पुत्र", "son"),
+        "musik" to listOf("संगीत", "म्यूज़िक", "music"),
+        "die musik" to listOf("संगीत", "म्यूज़िक", "music"),
+        "zeit" to listOf("समय", "वक़्त", "time"),
+        "arbeit" to listOf("काम", "नौकरी", "work"),
+        "stadt" to listOf("शहर", "city"),
+        "land" to listOf("देश", "country"),
+        "auto" to listOf("गाड़ी", "कार", "car"),
+        "tag" to listOf("दिन", "day"),
+        "nacht" to listOf("रात", "night"),
+        "familie" to listOf("परिवार", "family"),
+        "buch" to listOf("किताब", "पुस्तक", "book"),
+        "schule" to listOf("स्कूल", "विद्यालय", "school"),
+        "haus" to listOf("घर", "house", "home"),
+        "katze" to listOf("बिल्ली", "cat"),
+        "hund" to listOf("कुत्ता", "dog"),
+        "mutter" to listOf("माँ", "माता", "mother"),
+        "vater" to listOf("पिता", "पापा", "father"),
+        "bruder" to listOf("भाई", "brother"),
+        "schwester" to listOf("बहन", "sister"),
+        "freund" to listOf("दोस्त", "मित्र", "friend"),
+        "arzt" to listOf("डॉक्टर", "doctor"),
+        "frau" to listOf("औरत", "महिला", "woman"),
+        "mann" to listOf("आदमी", "पुरुष", "man"),
+        "junge" to listOf("लड़का", "boy"),
+        "mädchen" to listOf("लड़की", "girl"),
+        "zimmer" to listOf("कमरा", "room"),
+        "geld" to listOf("पैसा", "पैसे", "money")
     )
 
     private val DUO_INTRO_NOISE = setOf(
         "नया शब्द", "नया", "शब्द", "सही फ़ोटो चुनें", "सही फोटो चुनें", "सही जवाब चुनें",
+        "शब्दों और फ़ोटो को मिलाएँ", "शब्दों और फोटो को मिलाएँ", "शब्दों को मिलाएँ", "जोड़ियाँ मिलाएँ",
+        "tap the matching pairs", "match the pairs", "paare zuordnen",
         "new word", "select the correct image", "choose the correct image", "neues wort",
         "जाँचें", "जांचें", "चेक", "चेक करें", "check", "continue", "next",
         "आगे बढ़ें", "आगे चलें", "जारी रखें", "जारी रखो", "शुरू करें", "चलो शुरू करें",
         "अभी सुन नहीं सकते", "मैं अभी सुन नहीं सकता", "अभी बोल नहीं सकते", "मैं अभी बोल नहीं सकता",
         "can't listen now", "can't speak now", "छोड़ें", "अभी नहीं", "skip", "अगला"
     ).map { StreakPilot.normalizeLabel(it) }.toSet()
+
+    private val MATCH_PAIRS_HINTS = listOf(
+        "शब्दों और फोटो को मिला", "शब्दों को मिला", "जोड़ियां मिला", "जोड़े मिला",
+        "tap the matching pairs", "match the pairs", "match pairs", "paare zuordnen", "select the matching pairs"
+    ).map { StreakPilot.normalizeLabel(it) }
+
+    fun isMatchPairsScreen(lines: List<String>): Boolean {
+        return lines.any { raw ->
+            val nl = StreakPilot.normalizeLabel(raw)
+            MATCH_PAIRS_HINTS.any { nl.contains(it) }
+        }
+    }
+
+    // Pure JVM-testable Duolingo Match-Pairs solver: returns STRICT even-length [a1, b1, a2, b2, ...] pairs!
+    fun solveOfflineMatchPairs(
+        lines: List<String>,
+        options: List<String>,
+        skipPairKeys: Set<String> = emptySet()
+    ): List<String> {
+        if (!isMatchPairsScreen(lines) || options.size < 2) return emptyList()
+        val optMap = LinkedHashMap<String, String>()
+        for (item in options) {
+            val n = StreakPilot.normalizeLabel(item)
+            if (n.isBlank() || n in DUO_INTRO_NOISE || n.contains("एनर्जी") || n.contains("energy")) continue
+            if (n.all { it.isDigit() || it == ' ' }) continue
+            if (!optMap.containsKey(n)) optMap[n] = item
+        }
+        val usedNorms = HashSet<String>()
+        val result = ArrayList<String>()
+        for ((src, targets) in DUOLINGO_VOCAB.entries.sortedByDescending { it.key.length }) {
+            val srcNorm = StreakPilot.normalizeLabel(src)
+            if (srcNorm.length < 2 || srcNorm in usedNorms) continue
+            val srcLabel = optMap[srcNorm] ?: continue
+            for (t in targets) {
+                val tn = StreakPilot.normalizeLabel(t)
+                if (tn.isBlank() || tn == srcNorm || tn in usedNorms) continue
+                val tgtLabel = optMap[tn] ?: continue
+                val pKey = canonicalPairKey(srcLabel, tgtLabel)
+                if (pKey in skipPairKeys) continue
+                usedNorms.add(srcNorm)
+                usedNorms.add(tn)
+                result.add(srcLabel)
+                result.add(tgtLabel)
+                break
+            }
+        }
+        return result
+    }
+
+    fun canonicalPairKey(a: String, b: String): String {
+        val na = StreakPilot.normalizeLabel(a)
+        val nb = StreakPilot.normalizeLabel(b)
+        return if (na <= nb) "$na|$nb" else "$nb|$na"
+    }
 
     // Exact-match starter German->Hindi Duolingo A1 sentences (only fires when ALL words exist verbatim in options!)
     val DUOLINGO_SENTENCES: Map<String, List<String>> = mapOf(
@@ -224,7 +314,7 @@ object ScreenQa {
     fun isSentenceTranslationScreen(lines: List<String>, options: List<String> = emptyList()): Boolean {
         val normLines = lines.map { StreakPilot.normalizeLabel(it) }
         if (normLines.any { nl -> SENTENCE_PROMPT_HINTS.any { nl.contains(it) } }) return true
-        if (options.size >= 4) {
+        if (options.size >= 4 && !isMatchPairsScreen(lines)) {
             return lines.any { raw ->
                 val t = raw.trim()
                 val words = StreakPilot.normalizeLabel(t).split(" ").filter { it.isNotBlank() }
@@ -275,8 +365,8 @@ object ScreenQa {
 
     // Pure JVM-testable offline Duo/MCQ/New-Word matcher (works on clickables AND nested photo-card lines!)
     fun solveOfflineQuiz(lines: List<String>, options: List<String>): String? {
-        // NEVER tap a single partial word on a full-sentence translation screen (would burn Duolingo energy!)
-        if (isSentenceTranslationScreen(lines, options)) return null
+        // NEVER tap a single unpaired word on sentence-translation OR match-pairs screens!
+        if (isSentenceTranslationScreen(lines, options) || isMatchPairsScreen(lines)) return null
         val normLines = lines.map { StreakPilot.normalizeLabel(it) }
 
         fun tryMatchPool(pool: List<String>): String? {
@@ -620,7 +710,8 @@ Rules:
 - If it is a listening or speaking exercise ("listen", "speak this"), return {"action":"tap","targets":["Can't listen now"]} or "Can't speak now".
 - If the screen is a tile-based equation builder (shows CLEAR + operator tiles like +, -, ×, ÷, = + number tiles, common in Matiks), inspect the screenshot for any pre-filled slots, then return {"action":"tap","targets":["tile1","tile2",...]} in exact tap order to complete a valid equation (e.g. ["20","×","4","=","80"]). Do NOT tap CLEAR unless wrong tiles are already selected.
 - If there is a word-bank sentence translation (e.g. "इस वाक्य का अनुवाद करें" / "Translate this sentence"), return {"action":"tap","targets":["word1","word2",...]} with ALL required words in EXACT left-to-right order matching Clickable labels verbatim (NEVER return only 1 word when multiple words form the sentence!).
-- If it is a multiple choice / math / pair match with a readable clickable label, return {"action":"tap","targets":["exact option text"]}.
+- If the screen is a MATCH THE PAIRS exercise (e.g. "शब्दों और फ़ोटो को मिलाएँ" / "Tap the matching pairs" / two columns of words), NEVER return only 1 word! Return ALL unmatched pairs (or 1 complete pair) as an EVEN-length array in exact pair order: {"action":"tap","targets":["Sport","खेल","hier","यहाँ"]}. Skip any greyed-out/already-matched tiles visible in the screenshot.
+- If it is a multiple choice or math question with a readable clickable label, return {"action":"tap","targets":["exact option text"]}.
 - If an answer is already selected and CHECK / CONTINUE / NEXT / START is ready, return {"action":"tap","targets":["CHECK"]} or ["CONTINUE"] or ["START"].
 - If it requires typing into a text box, return {"action":"type","text":"answer"}.
 ${if (hasImg) "- IMPORTANT FOR CANVAS/IMAGE/CUSTOM BUTTONS: If clickable labels are missing OR unreliable, return {\"action\":\"tap_xy\",\"tap_xy\":[x,y],\"reason\":\"...\"} where x=0..1000 (left to right) and y=0..1000 (top to bottom) pointing to the exact center of the right answer/button on the screenshot!\n" else ""}- Return ONLY valid JSON: {"action":"tap|tap_xy|type|wait","targets":[],"text":"","tap_xy":null,"reason":"short note"}
@@ -652,7 +743,7 @@ ${options.take(40).joinToString(" | ")}"""
         fun tryModelMove(model: String): GameMove? {
             attempted.add(model)
             return try {
-                val gc = JSONObject().put("responseMimeType", "application/json").put("maxOutputTokens", 420)
+                val gc = JSONObject().put("responseMimeType", "application/json").put("maxOutputTokens", 520)
                 GeminiModels.applyThinkingConfig(gc, model)
                 val body = JSONObject(bodyBase.toString()).put("generationConfig", gc)
                 val conn = URL("${GeminiModels.BASE_URL}/models/$model:generateContent")

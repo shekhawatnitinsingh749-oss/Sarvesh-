@@ -1000,4 +1000,42 @@ class OfflineEngineTest {
         assertTrue(StreakPilot.matchesSafeLabel("चेक करें →", setOf("चेक")))
         assertTrue(StreakPilot.matchesSafeLabel("जांचें", StreakPilot.POST_ANSWER_SUBMIT_LABELS))
     }
+
+    @Test
+    fun v2913DuolingoMatchPairsExactScreen() {
+        // Exact real-device Duolingo Hindi->German Match-Pairs screen from v2.9.12 DBG report
+        val lines = listOf(
+            "आपके पास 25 एनर्जी बाकी हैं", "25", "शब्दों और फ़ोटो को मिलाएँ",
+            "नहीं", "Sport", "खेल", "hier", "यहाँ", "nein", "बेटी", "Tochter", "संगीत", "Musik"
+        )
+        val clicks = listOf(
+            "आपके पास 25 एनर्जी बाकी हैं", "25", "शब्दों और फ़ोटो को मिलाएँ",
+            "नहीं", "Sport", "खेल", "hier", "यहाँ", "nein", "बेटी", "Tochter", "संगीत", "Musik"
+        )
+        assertTrue(ScreenQa.isMatchPairsScreen(lines))
+        assertFalse(ScreenQa.isSentenceTranslationScreen(lines, clicks))
+        // Single-word offline quiz solver MUST return null so it NEVER taps a lone unpaired word like 'Sport'!
+        assertNull(ScreenQa.solveOfflineQuiz(lines, clicks))
+
+        // Dedicated offline Match-Pairs solver finds ALL 5 exact pairs (even count = 10 tiles)
+        val pairs = ScreenQa.solveOfflineMatchPairs(lines, clicks)
+        assertEquals(10, pairs.size)
+        val pairSet = (0 until pairs.size step 2).map { ScreenQa.canonicalPairKey(pairs[it], pairs[it + 1]) }.toSet()
+        assertTrue(ScreenQa.canonicalPairKey("Sport", "खेल") in pairSet)
+        assertTrue(ScreenQa.canonicalPairKey("hier", "यहाँ") in pairSet)
+        assertTrue(ScreenQa.canonicalPairKey("nein", "नहीं") in pairSet)
+        assertTrue(ScreenQa.canonicalPairKey("Tochter", "बेटी") in pairSet)
+        assertTrue(ScreenQa.canonicalPairKey("Musik", "संगीत") in pairSet)
+
+        // Already-matched pairs are skipped cleanly without re-tapping
+        val remaining = ScreenQa.solveOfflineMatchPairs(
+            lines,
+            clicks,
+            setOf(ScreenQa.canonicalPairKey("Sport", "खेल"), ScreenQa.canonicalPairKey("hier", "यहाँ"))
+        )
+        assertEquals(6, remaining.size)
+        val remSet = (0 until remaining.size step 2).map { ScreenQa.canonicalPairKey(remaining[it], remaining[it + 1]) }.toSet()
+        assertFalse(ScreenQa.canonicalPairKey("Sport", "खेल") in remSet)
+        assertTrue(ScreenQa.canonicalPairKey("Musik", "संगीत") in remSet)
+    }
 }
