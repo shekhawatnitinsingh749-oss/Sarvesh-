@@ -55,6 +55,8 @@ object StreakPilot {
 
     private const val POLL_MS = 850L
     private const val MAX_SESSION_MS = 12 * 60_000L
+    @Volatile private var aiCooldownUntilMs: Long = 0L
+    @Volatile private var ai429Count: Int = 0
 
     val KNOWN_DUOLINGO_PKGS = listOf("com.duolingo")
     val KNOWN_MATIKS_PKGS = listOf("com.matiks.app", "com.matiks", "in.matiks.app", "com.app.matiks", "com.matiks.math")
@@ -62,7 +64,9 @@ object StreakPilot {
     private val SAFE_SKIP_AUDIO_LABELS = setOf(
         "can't listen now", "i can't listen now", "cant listen now",
         "can't speak now", "i can't speak now", "cant speak now",
-        "skip for now"
+        "skip for now",
+        "अभी सुन नहीं सकते", "मैं अभी सुन नहीं सकता", "अभी सुन नहीं सकता",
+        "अभी बोल नहीं सकते", "मैं अभी बोल नहीं सकता", "अभी बोल नहीं सकता"
     )
 
     private val SAFE_ADVANCE_LABELS = setOf(
@@ -73,13 +77,16 @@ object StreakPilot {
         "next", "check", "got it", "no thanks", "maybe later", "skip", "not now", "later",
         "play", "play now", "play again", "try again", "retry", "rematch", "new game",
         "begin", "start game", "daily challenge", "daily duel", "skip lesson",
-        "start streak", "keep going", "claim", "ok", "okay", "done", "got it",
-        "शुरू करें", "जारी रखें", "अगला", "खेलें", "आगे बढ़ें", "नहीं धन्यवाद", "चेक", "जाँचें"
+        "start streak", "keep going", "claim", "ok", "okay", "done",
+        "शुरू करें", "चलो शुरू करें", "जारी रखें", "जारी रखो", "अगला", "अगला सबक",
+        "खेलें", "फिर से खेलें", "आगे बढ़ें", "आगे चलें", "नहीं धन्यवाद",
+        "चेक", "चेक करें", "जाँचें", "जांचें", "छोड़ें", "अभी नहीं", "ठीक है", "समझ गया"
     ) + SAFE_SKIP_AUDIO_LABELS
 
     private val SAFE_PREFIX_WORDS = setOf(
         "start", "continue", "check", "next", "claim", "practice", "play",
-        "begin", "skip", "keep", "can't", "cant", "i can't", "no thanks", "maybe later"
+        "begin", "skip", "keep", "can't", "cant", "i can't", "no thanks", "maybe later",
+        "शुरू", "जारी", "आगे", "जांच", "जाँच"
     )
 
     private val BLOCKED_GAME_PROMOS = listOf(
@@ -93,7 +100,7 @@ object StreakPilot {
         "lesson complete", "streak extended", "day streak!",
         "keep your streak", "daily goal reached", "practice complete",
         "game over", "match complete", "victory!", "you won",
-        "session complete", "streak saved"
+        "session complete", "streak saved", "सबक पूरा"
     )
 
     fun isBlockedGamePromo(label: String): Boolean {
@@ -102,12 +109,26 @@ object StreakPilot {
         return BLOCKED_GAME_PROMOS.any { l.contains(it) }
     }
 
-    // Pure JVM-testable label normalizer & fuzzy safe-advance matcher for buttons like "START +10 XP ", "CHECK →", "Can't listen now."
-    fun normalizeLabel(raw: String): String =
-        raw.lowercase(Locale.ROOT)
+    // Pure JVM-testable Unicode NFC + nuqta + punctuation normalizer (fixes फ़ U+095E vs फ़ U+092B U+093C, जाँचें vs जांचें!)
+    fun normalizeLabel(raw: String): String {
+        val nfc = java.text.Normalizer.normalize(raw, java.text.Normalizer.Form.NFC)
+            .replace("\u095E", "फ़")
+            .replace("\u0958", "क़")
+            .replace("\u0959", "ख़")
+            .replace("\u095A", "ग़")
+            .replace("\u095B", "ज़")
+            .replace("\u095C", "ड़")
+            .replace("\u095D", "ढ़")
+            .replace("फ़", "फ")
+            .replace("ज़", "ज")
+            .replace("ँ", "ं")
+        return nfc.lowercase(Locale.ROOT)
+            .replace(Regex("(^|\\s)'+|'+(\\s|$)"), " ")
+            .replace("'", "")
             .replace(Regex("[→➔➜►▶»✓✔!?.:,;·•|()\\[\\]{}\"“”‘’]+"), " ")
             .replace(Regex("\\s+"), " ")
             .trim()
+    }
 
     fun matchesSafeLabel(candidate: String, allowedLabels: Set<String>): Boolean {
         val c = normalizeLabel(candidate)
@@ -392,20 +413,21 @@ object StreakPilot {
         val online = NetworkUtils.isOnline(appCtx)
         val mode = NetworkUtils.brainMode(appCtx)
         val liveDump = acc?.collectScreenDump(emptySet())
+        val cdLeft = ((aiCooldownUntilMs - System.currentTimeMillis()) / 1000L).coerceAtLeast(0L)
         return buildString {
-            appendLine("=== SARVESH GAME DEBUG v2.9.7 ===")
+            appendLine("=== SARVESH GAME DEBUG v${BuildConfig.VERSION_NAME} ===")
             appendLine("SDK: ${Build.VERSION.SDK_INT} | AccSetting: $accSet | AccConn: ${acc != null} | Overlay: $overlay")
             appendLine("Online: $online | Mode: $mode | GeminiKey: ${if (keyLen > 0) "SET($keyLen chars)" else "MISSING"}")
             appendLine("Active: $isActive | App: $activeApp ($activeKey) | TargetPkg: $activePkg")
             appendLine("LastPkg: $lastPkgSeen | Nodes: $lastNodeCount | Clicks: $lastClickableCount | Moves: $playedCount")
-            appendLine("Status: $statusText")
+            appendLine("Status: $statusText | AiCooldown: ${cdLeft}s")
             appendLine("LastAction: ${JarvisAccessibility.lastActionDiag}")
             appendLine("LastGesture: ${JarvisAccessibility.lastGestureDiag.ifBlank { "none" }}")
             appendLine("LastAI: ${ScreenQa.lastGameAiError.ifBlank { lastAiDiag.ifBlank { "none" } }} | Model: ${ScreenQa.lastGameAiModel.ifBlank { "none" }}")
             if (liveDump != null) {
                 appendLine("LivePkg: ${liveDump.pkg} | HasEdit: ${liveDump.hasEditable}")
-                appendLine("LiveLines(${liveDump.lines.size}): ${liveDump.lines.take(8).joinToString(" | ")}")
-                appendLine("LiveClicks(${liveDump.clickables.size}): ${liveDump.clickables.take(8).joinToString(" | ")}")
+                appendLine("LiveLines(${liveDump.lines.size}): ${liveDump.lines.take(16).joinToString(" | ")}")
+                appendLine("LiveClicks(${liveDump.clickables.size}): ${liveDump.clickables.take(12).joinToString(" | ")}")
             } else {
                 appendLine("LiveDump: null")
             }
@@ -469,6 +491,8 @@ object StreakPilot {
         forceNextTick = false
         aiMoveInFlight = false
         keypadInFlight = false
+        aiCooldownUntilMs = 0L
+        ai429Count = 0
         failedSigCounts.clear()
         statusText = if (launched) "$label khul gaya — Auto-Player ON…" else "$label se jud gaya — Auto-Player ON…"
 
@@ -612,8 +636,8 @@ object StreakPilot {
                     }
                 }
 
-                // 4. Offline Duolingo / vocab MCQ solver (works without API key!)
-                if ((activeKey == "duolingo" || activeKey == "current") && options.isNotEmpty() && (isForce || screenSig != lastSucceededSig)) {
+                // 4. Offline Duolingo / vocab MCQ solver (works without API key & even when clickables miss nested photo-card text!)
+                if ((activeKey == "duolingo" || activeKey == "current") && lines.size >= 2 && (isForce || screenSig != lastSucceededSig)) {
                     val quizAns = ScreenQa.solveOfflineQuiz(lines, options)
                     if (quizAns != null && acc.tapGameOption(quizAns, targetPkgs, ::isBlockedGamePromo, preferGesture = true)) {
                         lastSucceededSig = screenSig
@@ -621,17 +645,19 @@ object StreakPilot {
                         statusText = "#$playedCount: vocab tap '$quizAns'"
                         FloatingSidebarService.refreshState()
                         h.postDelayed({
-                            acc.clickSafeButtonFiltered(setOf("check", "continue", "next", "चेक", "जाँचें"), targetPkgs, ::isBlockedGamePromo, preferGesture = true)
-                        }, 350L)
-                        h.postDelayed(this, 850L)
+                            acc.clickSafeButtonFiltered(setOf("check", "continue", "next", "चेक", "जाँचें", "जांचें", "आगे बढ़ें", "जारी रखें"), targetPkgs, ::isBlockedGamePromo, preferGesture = true)
+                        }, 420L)
+                        h.postDelayed(this, 900L)
                         return
                     }
                 }
 
                 // 5. Online Gemini + Vision Auto-Player (plays Duolingo word-bank/MCQ/typing, Matiks & Canvas games via tap_xy!)
                 val apiKey = (prefs.getString("key", "") ?: "").filter { !it.isWhitespace() }
+                val aiCooldownLeftSec = ((aiCooldownUntilMs - now) / 1000L).coerceAtLeast(0L)
                 val canUseAi = NetworkUtils.brainMode(appCtx) != NetworkUtils.MODE_OFFLINE &&
-                    NetworkUtils.isOnline(appCtx) && apiKey.isNotBlank()
+                    NetworkUtils.isOnline(appCtx) && apiKey.isNotBlank() &&
+                    now >= aiCooldownUntilMs
                 val retryCoolOk = isForce ||
                     (screenSig != lastScreenSig && now - lastAiMoveAt > 1200L) ||
                     (screenSig != lastSucceededSig && now - lastAiMoveAt > 2800L) ||
@@ -662,10 +688,19 @@ object StreakPilot {
                                 if (!isActive) return@post
                                 if (move == null) {
                                     lastMoveError = ScreenQa.lastGameAiError
-                                    statusText = "AI err: ${ScreenQa.lastGameAiError.take(36)}"
+                                    if (ScreenQa.lastGameAiHttpCode == 429) {
+                                        ai429Count = (ai429Count + 1).coerceAtMost(3)
+                                        val waitMs = minOf(90_000L, 30_000L * ai429Count)
+                                        aiCooldownUntilMs = System.currentTimeMillis() + waitMs
+                                        statusText = "AI 429 (wait ${waitMs / 1000L}s) → offline"
+                                    } else {
+                                        statusText = "AI err: ${ScreenQa.lastGameAiError.take(36)}"
+                                    }
                                     FloatingSidebarService.refreshState()
                                     return@post
                                 }
+                                ai429Count = 0
+                                aiCooldownUntilMs = 0L
                                 when (move.action) {
                                     "type" -> {
                                         if (move.typeText.isNotBlank() && acc.typeGameAnswer(move.typeText, setOf(targetPkgCopy), true, ::isBlockedGamePromo)) {
@@ -721,7 +756,9 @@ object StreakPilot {
                 }
 
                 // 7. Honest live diagnostic message so user NEVER wonders why it paused!
-                if (!canUseAi && lines.size <= 3) {
+                if (aiCooldownLeftSec > 0L) {
+                    statusText = "Offline fallback (${aiCooldownLeftSec}s AI wait)"
+                } else if (!canUseAi && lines.size <= 3) {
                     statusText = "Canvas (${lines.size}n) — Gemini key dalo"
                     if (now - startedAt > 9000L && now - lastCanvasWarnAt > 60_000L) {
                         lastCanvasWarnAt = now
@@ -752,7 +789,7 @@ object StreakPilot {
         }
         val queueNote = if (queueKeys.isNotEmpty()) " (Next: ${queueKeys.joinToString(", ")})" else ""
         val verb = if (launched) "khol diya hai" else "se connect ho gaya"
-        return "=$label $verb — StreakPilot v2.9.7 chal raha hai!$queueNote$modeNote"
+        return "=$label $verb — StreakPilot v${BuildConfig.VERSION_NAME} chal raha hai!$queueNote$modeNote"
     }
 
     private fun executeTapSequence(

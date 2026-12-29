@@ -181,7 +181,7 @@ class TaskBoxActivity : Activity() {
         }, LinearLayout.LayoutParams(-2, dp(40)).apply { leftMargin = dp(4) })
         cAssist.addView(rowBar, LinearLayout.LayoutParams(-1, -2).apply { topMargin = dp(8) })
         TextView(this).apply {
-            text = "v2.9.7 Auto-Player: Real touch gestures + fuzzy Start/Check/Continue + Sidebar live HUD. Offline mode: Matiks readable math/keypad + Duo starter vocab. Full Duo translations & Canvas games: Settings mein Gemini API key dalkar Auto/Online rakho."
+            text = "v${BuildConfig.VERSION_NAME} Auto-Player: Real touch gestures + fuzzy Start/Check/Continue + Sidebar live HUD. Offline mode: Matiks readable math/keypad + Duo Hindi/German/English starter vocab. Full Duo translations & Canvas games: Settings mein Gemini API key dalkar Auto/Online rakho."
             textSize = 10.5f; setTextColor(UiTheme.MUTED)
             cAssist.addView(this, LinearLayout.LayoutParams(-1, -2).apply { topMargin = dp(6) })
         }

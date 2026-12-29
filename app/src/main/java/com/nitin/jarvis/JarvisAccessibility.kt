@@ -472,6 +472,17 @@ class JarvisAccessibility : AccessibilityService() {
         val hasEditable: Boolean
     )
 
+    private fun hasClickableAncestor(node: AccessibilityNodeInfo?, maxDepth: Int = 5): Boolean {
+        var p = node?.parent
+        var d = 0
+        while (p != null && d < maxDepth) {
+            if (p.isClickable && p.isEnabled) return true
+            p = p.parent
+            d++
+        }
+        return false
+    }
+
     fun collectScreenDump(targetPkgs: Set<String> = emptySet()): ScreenDump? {
         val root = findWindowRoot(targetPkgs) ?: return null
         val pkg = root.packageName?.toString().orEmpty()
@@ -484,13 +495,13 @@ class JarvisAccessibility : AccessibilityService() {
 
         fun collectPass(requireVisible: Boolean) {
             fun walk(n: AccessibilityNodeInfo?, depth: Int) {
-                if (n == null || depth > 36 || (lines.size > 90 && clickables.size > 50)) return
+                if (n == null || depth > 48 || (lines.size > 110 && clickables.size > 60)) return
                 val okVis = if (requireVisible) n.isVisibleToUser else hasPositiveBounds(n)
                 if (okVis) {
                     if (n.isEditable && n.isEnabled) hasEdit = true
                     val txt = n.text?.toString()?.trim().orEmpty()
                     val cd = n.contentDescription?.toString()?.trim().orEmpty()
-                    val isClickLike = n.isClickable || n.parent?.isClickable == true
+                    val isClickLike = n.isClickable || hasClickableAncestor(n, maxDepth = 5)
                     if (txt.isNotBlank() && seenLines.add(txt)) lines.add(txt)
                     if (cd.isNotBlank() && cd != txt && seenLines.add(cd)) lines.add(cd)
                     if (isClickLike && n.isEnabled) {
@@ -514,41 +525,60 @@ class JarvisAccessibility : AccessibilityService() {
         return ScreenDump(pkg, lines, clickables, hasEdit)
     }
 
-    // Flexible exact/normalized option tapper for Duolingo word-bank tiles, MCQs & Matiks buttons
+    // Flexible exact/normalized option tapper for Duolingo word-bank tiles, photo cards, MCQs & Matiks buttons
     fun tapGameOption(
         answerText: String,
         targetPkgs: Set<String>,
         isBlocked: (String) -> Boolean,
         preferGesture: Boolean = true
     ): Boolean {
-        val want = answerText.trim().lowercase(Locale.ROOT).replace(Regex("\\s+"), " ")
-        if (want.isBlank()) return false
+        val want = StreakPilot.normalizeLabel(answerText)
+        val wantRaw = answerText.trim().lowercase(Locale.ROOT).replace(Regex("\\s+"), " ")
+        if (wantRaw.isBlank()) return false
         val root = findWindowRoot(targetPkgs) ?: return false
+        val minCardY = (resources.displayMetrics.heightPixels * 0.20f).toInt()
+        val rect = Rect()
 
         fun searchPass(requireVisible: Boolean): AccessibilityNodeInfo? {
-            var exactHit: AccessibilityNodeInfo? = null
-            var containsHit: AccessibilityNodeInfo? = null
+            var bestNode: AccessibilityNodeInfo? = null
+            var bestScore = Int.MIN_VALUE
             fun walk(n: AccessibilityNodeInfo?, depth: Int) {
-                if (n == null || depth > 36) return
+                if (n == null || depth > 48) return
                 val okVis = if (requireVisible) n.isVisibleToUser else hasPositiveBounds(n)
                 if (okVis && n.isEnabled) {
-                    val txt = n.text?.toString()?.trim()?.lowercase(Locale.ROOT)?.replace(Regex("\\s+"), " ").orEmpty()
-                    val cd = n.contentDescription?.toString()?.trim()?.lowercase(Locale.ROOT)?.replace(Regex("\\s+"), " ").orEmpty()
+                    val txtOrig = n.text?.toString()?.trim().orEmpty()
+                    val cdOrig = n.contentDescription?.toString()?.trim().orEmpty()
+                    val txtRaw = txtOrig.lowercase(Locale.ROOT).replace(Regex("\\s+"), " ")
+                    val cdRaw = cdOrig.lowercase(Locale.ROOT).replace(Regex("\\s+"), " ")
+                    val txtNorm = StreakPilot.normalizeLabel(txtOrig)
+                    val cdNorm = StreakPilot.normalizeLabel(cdOrig)
                     val id = n.viewIdResourceName?.lowercase(Locale.ROOT).orEmpty()
                     val isMeta = id.contains("timer") || id.contains("score") || id.contains("clock") || id.contains("streak") || id.contains("heart")
-                    if (!isMeta && !isBlocked("$txt $cd")) {
-                        if (txt == want || cd == want) {
-                            if (exactHit == null || (n.isClickable && !exactHit!!.isClickable)) exactHit = n
-                        } else if (containsHit == null && want.length >= 2 && (txt.contains(want) || cd.contains(want)) &&
-                            (txt.length <= want.length + 14 || cd.length <= want.length + 14)) {
-                            containsHit = n
+                    if (!isMeta && !isBlocked("$txtOrig $cdOrig")) {
+                        val isExact = (txtRaw == wantRaw || cdRaw == wantRaw || (want.isNotBlank() && (txtNorm == want || cdNorm == want)))
+                        val isContains = !isExact && wantRaw.length >= 2 &&
+                            ((txtRaw.contains(wantRaw) && txtRaw.length <= wantRaw.length + 14) ||
+                                (cdRaw.contains(wantRaw) && cdRaw.length <= wantRaw.length + 14) ||
+                                (want.length >= 2 && ((txtNorm.contains(want) && txtNorm.length <= want.length + 14) ||
+                                    (cdNorm.contains(want) && cdNorm.length <= want.length + 14))))
+                        if (isExact || isContains) {
+                            n.getBoundsInScreen(rect)
+                            if (rect.width() > 0 && rect.height() > 0) {
+                                var score = if (isExact) 100 else 40
+                                if (n.isClickable || hasClickableAncestor(n, 5)) score += 60
+                                if (rect.centerY() >= minCardY) score += 25
+                                if (score >= bestScore) {
+                                    bestScore = score
+                                    bestNode = n
+                                }
+                            }
                         }
                     }
                 }
                 for (i in 0 until n.childCount) walk(n.getChild(i), depth + 1)
             }
             walk(root, 0)
-            return exactHit ?: containsHit
+            return bestNode
         }
 
         val hit = searchPass(requireVisible = true) ?: searchPass(requireVisible = false) ?: return false

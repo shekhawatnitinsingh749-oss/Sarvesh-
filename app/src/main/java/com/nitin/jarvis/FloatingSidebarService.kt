@@ -248,7 +248,7 @@ class FloatingSidebarService : Service() {
 
         val head = LinearLayout(this).apply { orientation = LinearLayout.HORIZONTAL; gravity = Gravity.CENTER_VERTICAL }
         TextView(this).apply {
-            text = "SARVESH BAR v2.9.7"; textSize = 10f; typeface = Typeface.DEFAULT_BOLD; setTextColor(UiTheme.RED)
+            text = "SARVESH BAR v${BuildConfig.VERSION_NAME}"; textSize = 10f; typeface = Typeface.DEFAULT_BOLD; setTextColor(UiTheme.RED)
             head.addView(this, LinearLayout.LayoutParams(0, -2, 1f))
         }
         TextView(this).apply {

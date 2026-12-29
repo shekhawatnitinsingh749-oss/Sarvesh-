@@ -871,4 +871,44 @@ class OfflineEngineTest {
         assertEquals("safe_cmd", Local.parse("terminal ls", "en")!!.getJSONArray("actions").getJSONObject(0).getString("type"))
         assertEquals("plan_goal", Local.parse("plan banao Learn Python in 30 days", "hinglish")!!.getJSONArray("actions").getJSONObject(0).getString("type"))
     }
+
+    @Test
+    fun v2910DuolingoHindiGermanAnd429() {
+        // 1. Exact real-device Duolingo Hindi->German screenshot lines from Android 16 DBG report
+        val duoLines = listOf(
+            "आपके पास 25 एनर्जी बाकी हैं", "25", "नया शब्द", "नया", "शब्द",
+            "सही फ़ोटो चुनें", "die Rechnung", "बिल"
+        )
+        val duoClicks = listOf("आपके पास 25 एनर्जी बाकी हैं", "सही फ़ोटो चुनें")
+        assertEquals("बिल", ScreenQa.solveOfflineQuiz(duoLines, duoClicks))
+
+        // Even when a CHECK button is clickable on the same screen, never pick CHECK over बिल!
+        val duoClicksWithCheck = listOf("आपके पास 25 एनर्जी बाकी हैं", "सही फ़ोटो चुनें", "CHECK")
+        assertEquals("बिल", ScreenQa.solveOfflineQuiz(duoLines, duoClicksWithCheck))
+
+        // Also works with 4 photo cards when word is in starter German A1 vocab
+        val fourCardLines = listOf(
+            "आपके पास 25 एनर्जी बाकी हैं", "नया शब्द", "सही फ़ोटो चुनें",
+            "die Rechnung", "सेब", "बिल", "पानी", "चाय", "जांचें"
+        )
+        assertEquals("बिल", ScreenQa.solveOfflineQuiz(fourCardLines, listOf("जांचें")))
+
+        // 2. Unambiguous single-translation "नया शब्द" intro card for unknown German word
+        val introLines = listOf("नया शब्द", "सही फ़ोटो चुनें", "der Flughafen", "हवाई अड्डा")
+        assertEquals("हवाई अड्डा", ScreenQa.solveOfflineQuiz(introLines, emptyList()))
+
+        // 3. Unicode NFC + nuqta normalization (फ़ U+095E vs फ़ U+092B U+093C, जाँचें vs जांचें)
+        assertEquals(
+            StreakPilot.normalizeLabel("सही फ़ोटो चुनें"),
+            StreakPilot.normalizeLabel("सही फ़ोटो चुनें")
+        )
+        assertTrue(StreakPilot.matchesSafeLabel("जांचें", setOf("जाँचें")))
+        assertTrue(StreakPilot.matchesSafeLabel("आगे बढ़ें →", setOf("आगे बढ़ें")))
+        assertTrue(StreakPilot.matchesSafeLabel("मैं अभी सुन नहीं सकता", setOf("अभी सुन नहीं सकते", "मैं अभी सुन नहीं सकता")))
+
+        // 4. Paid/risky Duolingo promos must remain blocked
+        assertTrue(StreakPilot.isBlockedGamePromo("Try Super Duolingo"))
+        assertTrue(StreakPilot.isBlockedGamePromo("Buy hearts"))
+        assertFalse(StreakPilot.matchesSafeLabel("Try Super Duolingo", setOf("start", "continue", "try")))
+    }
 }

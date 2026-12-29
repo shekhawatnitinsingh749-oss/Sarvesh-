@@ -101,24 +101,153 @@ object ScreenQa {
         "chat" to listOf("cat"),
         "chien" to listOf("dog"),
         "maison" to listOf("house", "home"),
-        "pomme" to listOf("apple")
+        "pomme" to listOf("apple"),
+        // German <-> Hindi / English core Duolingo A1 vocab
+        "die rechnung" to listOf("बिल", "bill", "receipt"),
+        "rechnung" to listOf("बिल", "bill", "receipt"),
+        "der kaffee" to listOf("कॉफ़ी", "कॉफी", "coffee"),
+        "kaffee" to listOf("कॉफ़ी", "कॉफी", "coffee"),
+        "der tee" to listOf("चाय", "tea"),
+        "tee" to listOf("चाय", "tea"),
+        "das wasser" to listOf("पानी", "water"),
+        "wasser" to listOf("पानी", "water"),
+        "die milch" to listOf("दूध", "milk"),
+        "milch" to listOf("दूध", "milk"),
+        "das brot" to listOf("रोटी", "ब्रेड", "bread"),
+        "brot" to listOf("रोटी", "ब्रेड", "bread"),
+        "der apfel" to listOf("सेब", "apple"),
+        "apfel" to listOf("सेब", "apple"),
+        "der mann" to listOf("आदमी", "पुरुष", "man"),
+        "die frau" to listOf("औरत", "महिला", "woman"),
+        "der junge" to listOf("लड़का", "boy"),
+        "das mädchen" to listOf("लड़की", "girl"),
+        "die katze" to listOf("बिल्ली", "cat"),
+        "der hund" to listOf("कुत्ता", "dog"),
+        "das haus" to listOf("घर", "house", "home"),
+        "das buch" to listOf("किताब", "पुस्तक", "book"),
+        "hallo" to listOf("नमस्ते", "hello", "hi"),
+        "danke" to listOf("धन्यवाद", "शुक्रिया", "thanks", "thank you"),
+        "tschüss" to listOf("अलविदा", "bye", "goodbye"),
+        "bitte" to listOf("कृपया", "please"),
+        "guten morgen" to listOf("सुप्रभात", "good morning"),
+        "gute nacht" to listOf("शुभ रात्रि", "good night"),
+        "der zug" to listOf("ट्रेन", "train"),
+        "der bus" to listOf("बस", "bus"),
+        "die straße" to listOf("सड़क", "street", "road"),
+        "der bahnhof" to listOf("स्टेशन", "station"),
+        "die speisekarte" to listOf("मेनू", "menu"),
+        "speisekarte" to listOf("मेनू", "menu"),
+        "der salat" to listOf("सलाद", "salad"),
+        "die suppe" to listOf("सूप", "soup"),
+        "der reis" to listOf("चावल", "rice"),
+        "der käse" to listOf("पनीर", "चीज़", "cheese"),
+        "der zucker" to listOf("चीनी", "sugar"),
+        "das salz" to listOf("नमक", "salt"),
+        "das ei" to listOf("अंडा", "egg"),
+        "der fisch" to listOf("मछली", "fish"),
+        "der tisch" to listOf("मेज़", "मेज", "table"),
+        "der stuhl" to listOf("कुर्सी", "chair"),
+        "das zimmer" to listOf("कमरा", "room"),
+        "der schlüssel" to listOf("चाबी", "key"),
+        "die tasche" to listOf("बैग", "थैला", "bag"),
+        "der koffer" to listOf("सूटकेस", "suitcase"),
+        "das geld" to listOf("पैसा", "पैसे", "money"),
+        "der preis" to listOf("कीमत", "price"),
+        "das hotel" to listOf("होटल", "hotel"),
+        "der pass" to listOf("पासपोर्ट", "passport"),
+        "die uhr" to listOf("घड़ी", "watch", "clock"),
+        "die mutter" to listOf("माँ", "माता", "mother", "mom"),
+        "der vater" to listOf("पिता", "पापा", "father", "dad"),
+        "der bruder" to listOf("भाई", "brother"),
+        "die schwester" to listOf("बहन", "sister"),
+        "der freund" to listOf("दोस्त", "मित्र", "friend"),
+        "die schule" to listOf("स्कूल", "विद्यालय", "school"),
+        "der arzt" to listOf("डॉक्टर", "doctor"),
+        "essen" to listOf("खाना", "eat", "food"),
+        "trinken" to listOf("पीना", "drink"),
+        "schlafen" to listOf("सोना", "sleep"),
+        "lernen" to listOf("सीखना", "learn", "study"),
+        "groß" to listOf("बड़ा", "big", "large"),
+        "klein" to listOf("छोटा", "small"),
+        "heiß" to listOf("गर्म", "hot"),
+        "kalt" to listOf("ठंडा", "cold"),
+        "gut" to listOf("अच्छा", "good"),
+        "schlecht" to listOf("बुरा", "bad"),
+        "ja" to listOf("हाँ", "हां", "yes"),
+        "nein" to listOf("नहीं", "no")
     )
 
-    // Pure JVM-testable offline Duo/MCQ option matcher
-    fun solveOfflineQuiz(lines: List<String>, options: List<String>): String? {
-        if (options.isEmpty()) return null
-        val joined = lines.joinToString(" ").lowercase(Locale.ROOT)
+    private val DUO_INTRO_NOISE = setOf(
+        "नया शब्द", "नया", "शब्द", "सही फ़ोटो चुनें", "सही फोटो चुनें", "सही जवाब चुनें",
+        "new word", "select the correct image", "choose the correct image", "neues wort",
+        "जाँचें", "जांचें", "चेक", "चेक करें", "check", "continue", "next",
+        "आगे बढ़ें", "आगे चलें", "जारी रखें", "जारी रखो", "शुरू करें", "चलो शुरू करें",
+        "अभी सुन नहीं सकते", "मैं अभी सुन नहीं सकता", "अभी बोल नहीं सकते", "मैं अभी बोल नहीं सकता",
+        "can't listen now", "can't speak now", "छोड़ें", "अभी नहीं", "skip", "अगला"
+    ).map { StreakPilot.normalizeLabel(it) }.toSet()
 
-        // Reverse lookup map too (English -> Hindi/Spanish/French)
-        val optMap = options.associateBy { it.trim().lowercase(Locale.ROOT) }
-        for ((src, targets) in DUOLINGO_VOCAB) {
-            if (joined.contains(src)) {
-                // Skip if src itself is an option and prompt asks to translate it
-                val hit = targets.firstOrNull { optMap.containsKey(it) }
-                if (hit != null) return optMap[hit]
+    private fun hasWordToken(lineNorm: String, tokenNorm: String): Boolean {
+        if (tokenNorm.isEmpty()) return false
+        return lineNorm == tokenNorm ||
+            lineNorm.startsWith("$tokenNorm ") ||
+            lineNorm.endsWith(" $tokenNorm") ||
+            lineNorm.contains(" $tokenNorm ")
+    }
+
+    // Pure JVM-testable offline Duo/MCQ/New-Word matcher (works on clickables AND nested photo-card lines!)
+    fun solveOfflineQuiz(lines: List<String>, options: List<String>): String? {
+        val normLines = lines.map { StreakPilot.normalizeLabel(it) }
+
+        fun tryMatchPool(pool: List<String>): String? {
+            if (pool.isEmpty()) return null
+            val optMap = LinkedHashMap<String, String>()
+            for (item in pool) {
+                val n = StreakPilot.normalizeLabel(item)
+                if (n.isNotBlank() && n !in DUO_INTRO_NOISE && !optMap.containsKey(n)) {
+                    optMap[n] = item
+                }
             }
-            if (targets.any { t -> t.length >= 3 && Regex("\\b${Regex.escape(t)}\\b").containsMatchIn(joined) }) {
-                if (optMap.containsKey(src)) return optMap[src]
+            if (optMap.isEmpty()) return null
+            // Sort longest source keys first so "die rechnung" beats generic "ein" / "ja"
+            for ((src, targets) in DUOLINGO_VOCAB.entries.sortedByDescending { it.key.length }) {
+                val srcNorm = StreakPilot.normalizeLabel(src)
+                if (srcNorm.length < 2) continue
+                val srcHit = normLines.any { hasWordToken(it, srcNorm) }
+                if (srcHit) {
+                    val hit = targets.firstOrNull { optMap.containsKey(StreakPilot.normalizeLabel(it)) }
+                    if (hit != null) {
+                        val candidate = optMap[StreakPilot.normalizeLabel(hit)]
+                        if (candidate != null && StreakPilot.normalizeLabel(candidate) != srcNorm) return candidate
+                    }
+                }
+                if (targets.any { t ->
+                        val tn = StreakPilot.normalizeLabel(t)
+                        tn.length >= 2 && normLines.any { it == tn || (tn.length >= 3 && hasWordToken(it, tn)) }
+                    }) {
+                    if (optMap.containsKey(srcNorm)) return optMap[srcNorm]
+                }
+            }
+            return null
+        }
+
+        // 1. First match against explicit clickable options (cleanest!)
+        tryMatchPool(options)?.let { return it }
+
+        // 2. Fallback: match against ALL screen lines (catches Duolingo photo cards like "die Rechnung | बिल"!)
+        val contentLines = lines.filter { raw ->
+            val nl = StreakPilot.normalizeLabel(raw)
+            nl.length in 1..40 && !nl.contains("एनर्जी") && !nl.contains("energy") &&
+                !nl.all { it.isDigit() || it == ' ' } && nl !in DUO_INTRO_NOISE
+        }
+        tryMatchPool(contentLines)?.let { return it }
+
+        // 3. Smart "नया शब्द" / "New word" intro heuristic: ONLY when unambiguous (prompt + single translation)!
+        val isNewWordIntro = normLines.any { it.contains("नया शब्द") || it.contains("new word") || it.contains("neues wort") }
+        if (isNewWordIntro && contentLines.size == 2) {
+            val prev = contentLines[0].trim()
+            val last = contentLines[1].trim()
+            if (last.length in 1..24 && prev.length in 2..28 && !last.equals(prev, true)) {
+                return last
             }
         }
         return null
@@ -331,6 +460,7 @@ Sirf JSON return karo: {"say":"seedha 1-2 line ka jawab","detail":"poora explana
     // Diagnostic fields for StreakPilot live HUD (never store secrets/keys!)
     @Volatile var lastGameAiError: String = ""
     @Volatile var lastGameAiModel: String = ""
+    @Volatile var lastGameAiHttpCode: Int = 0
 
     // Gemini-backed Duolingo / Matiks / Canvas Game Solver
     // Supports text-label taps, multi-word bank sequences, typing, AND Vision tap_xy (0..1000 normalized screen coordinates!)
@@ -418,7 +548,9 @@ ${options.take(40).joinToString(" | ")}"""
         val bodyBase = JSONObject().put("contents", JSONArray().put(JSONObject().put("parts", parts)))
 
         var lastErr = "No Gemini response"
-        for (model in listOf("gemini-2.5-flash-lite", "gemini-2.5-flash", "gemini-flash-latest")) {
+        var lastCode = 0
+        lastGameAiHttpCode = 0
+        for (model in listOf("gemini-2.5-flash-lite", "gemini-2.5-flash")) {
             try {
                 val gc = JSONObject().put("responseMimeType", "application/json").put("maxOutputTokens", 420)
                 if (model.startsWith("gemini-2.5-flash")) gc.put("thinkingConfig", JSONObject().put("thinkingBudget", 0))
@@ -431,6 +563,7 @@ ${options.take(40).joinToString(" | ")}"""
                 conn.setRequestProperty("content-type", "application/json")
                 conn.outputStream.use { it.write(body.toString().toByteArray()) }
                 val code = conn.responseCode
+                lastCode = code
                 val resp = (if (code < 300) conn.inputStream else conn.errorStream)?.bufferedReader()?.readText().orEmpty()
                 conn.disconnect()
                 if (code in 200..299) {
@@ -438,24 +571,35 @@ ${options.take(40).joinToString(" | ")}"""
                         ?.optJSONObject("content")?.optJSONArray("parts")?.optJSONObject(0)?.optString("text")?.trim().orEmpty()
                     val parsed = parseGameMoveJson(txt)
                     if (parsed != null) {
+                        lastGameAiHttpCode = code
                         lastGameAiModel = model
                         lastGameAiError = "OK ($model)"
                         return parsed
                     }
                     lastErr = "Bad JSON ($model)"
                 } else {
+                    val apiMsg = try {
+                        JSONObject(resp).optJSONObject("error")?.optString("message").orEmpty()
+                            .replace(key, "[redacted]")
+                            .replace(Regex("\\s+"), " ")
+                            .trim()
+                            .take(55)
+                    } catch (_: Exception) { "" }
                     lastErr = when (code) {
-                        400 -> "HTTP 400 (API key/req invalid)"
-                        403 -> "HTTP 403 (API key restricted)"
+                        400 -> if (apiMsg.isNotBlank()) "HTTP 400: $apiMsg" else "HTTP 400 (API key/req invalid)"
+                        403 -> if (apiMsg.isNotBlank()) "HTTP 403: $apiMsg" else "HTTP 403 (API key restricted)"
                         404 -> "HTTP 404 ($model unavailable)"
-                        429 -> "HTTP 429 (quota/rate limit)"
-                        else -> "HTTP $code ($model)"
+                        429 -> if (apiMsg.isNotBlank()) "HTTP 429: $apiMsg" else "HTTP 429 (quota/rate limit)"
+                        else -> if (apiMsg.isNotBlank()) "HTTP $code: $apiMsg" else "HTTP $code ($model)"
                     }
+                    if (code == 400 || code == 403) break
+                    if (code == 429 && (apiMsg.contains("limit: 0", ignoreCase = true) || apiMsg.contains("billing", ignoreCase = true))) break
                 }
             } catch (e: Exception) {
                 lastErr = "Net err: ${(e.message ?: e.javaClass.simpleName).take(32)}"
             }
         }
+        lastGameAiHttpCode = lastCode
         lastGameAiError = lastErr
         return null
     }
