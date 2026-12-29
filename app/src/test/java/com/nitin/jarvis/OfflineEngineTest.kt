@@ -702,4 +702,109 @@ class OfflineEngineTest {
         val gMake = Local.parse("claude se game banao", "hinglish")!!
         assertEquals("ai_handoff", gMake.getJSONArray("actions").getJSONObject(0).getString("type"))
     }
+
+    @Test
+    fun v298VoicePluginsCreatorBtAndVipTests() {
+        Pending.draft = null
+        Pending.action = null
+        VipAlerts.pending = null
+        ContextTracker.clear()
+
+        // 1. VoicePresets pure helpers
+        assertEquals(0.70f, VoicePresets.clampPitch(0.3f), 0.001f)
+        assertEquals(1.35f, VoicePresets.clampPitch(2.0f), 0.001f)
+        assertEquals("deep_male", VoicePresets.findPresetFromSpeech("deep male voice karo")!!.id)
+        assertEquals("news_anchor", VoicePresets.findPresetFromSpeech("news anchor tone lagao")!!.id)
+        assertTrue(VoicePresets.isLikelyMaleVoiceName("hi-in-x-hie-local"))
+        assertFalse(VoicePresets.isLikelyMaleVoiceName("hi-in-x-hia-local"))
+
+        // 2. PluginManager validation, HTTPS security, trigger matching, URL template, JSON extraction & round-trip
+        assertNotNull(PluginManager.validate("Bad Hook", "bad", "webhook", "http://insecure.com"))
+        assertNull(PluginManager.validate("Weather", "mausam", "webhook", "https://wttr.in/{{query}}?format=3"))
+        assertNull(PluginManager.validate("Focus", "focus mode", "macro", "volume 15; 25 min timer"))
+
+        val plugins = listOf(
+            SarveshPlugin("p1", "Weather", "mausam", "webhook", "https://wttr.in/{{query}}?format=3"),
+            SarveshPlugin("p2", "Focus", "focus mode", "macro", "volume 15; 25 min timer"),
+            SarveshPlugin("p3", "Disabled", "secret", "macro", "torch on", enabled = false)
+        )
+        val pmHit = PluginManager.matchTrigger(plugins, "mausam Jaipur")!!
+        assertEquals("Weather", pmHit.plugin.name)
+        assertEquals("Jaipur", pmHit.query)
+        assertEquals("https://wttr.in/New%20Delhi?format=3", PluginManager.renderUrlTemplate("https://wttr.in/{{query}}?format=3", "New Delhi"))
+        assertNull(PluginManager.matchTrigger(plugins, "secret"))
+        assertEquals("\"Stay sharp\" — Sarvesh", PluginManager.extractReadableResponse("[{\"q\":\"Stay sharp\",\"a\":\"Sarvesh\"}]"))
+        val roundTrip = PluginManager.deserialize(PluginManager.serialize(plugins))
+        assertEquals(3, roundTrip.size)
+        assertEquals("Weather", roundTrip[0].name)
+
+        // 3. VoiceVideoStudio scene splitter
+        val scenes10 = VoiceVideoStudio.splitScenes("Namaste doston. Aaj hum AI banayenge. Ye video offline bana hai.", 10)
+        assertEquals(3, scenes10.size)
+        val scenes5 = VoiceVideoStudio.splitScenes("Hello world from Sarvesh Creator Studio mobile app", 5)
+        assertEquals(2, scenes5.size)
+
+        // 4. VipAlerts matching & cooldown & locked announcement
+        assertEquals("Mummy", VipAlerts.matchesVip("Mummy Ji", listOf("Mummy", "Boss")))
+        assertNull(VipAlerts.matchesVip("Unknown Seller", listOf("Mummy", "Boss")))
+        val ann = VipAlerts.buildAnnouncement("Mummy", "WhatsApp", "Ghar aa jao", "hinglish")
+        assertTrue(ann.contains("Mummy"))
+        assertTrue(ann.contains("reply karun"))
+        assertTrue(VipAlerts.shouldAlertNow("test_vip_1", nowMs = 1000L, cooldownMs = 20_000L))
+        assertFalse(VipAlerts.shouldAlertNow("test_vip_1", nowMs = 5000L, cooldownMs = 20_000L))
+        assertTrue(VipAlerts.shouldAlertNow("test_vip_1", nowMs = 25_000L, cooldownMs = 20_000L))
+
+        // 5. All new features work completely by voice!
+        val vs = Local.parse("voice studio kholo", "hinglish")!!
+        assertEquals("voice_studio", vs.getJSONArray("actions").getJSONObject(0).getString("type"))
+
+        val pr = Local.parse("deep male voice karo", "hinglish")!!
+        assertEquals("voice_preset", pr.getJSONArray("actions").getJSONObject(0).getString("type"))
+        assertEquals("deep_male", pr.getJSONArray("actions").getJSONObject(0).getString("id"))
+
+        val pit = Local.parse("awaaz bhari karo", "hinglish")!!
+        assertEquals("voice_pitch", pit.getJSONArray("actions").getJSONObject(0).getString("type"))
+
+        val btOff = Local.parse("bluetooth mic band karo", "hinglish")!!
+        assertEquals("bt_mic", btOff.getJSONArray("actions").getJSONObject(0).getString("type"))
+        assertFalse(btOff.getJSONArray("actions").getJSONObject(0).getBoolean("enabled"))
+
+        val plStore = Local.parse("plugin store kholo", "hinglish")!!
+        assertEquals("plugin_store", plStore.getJSONArray("actions").getJSONObject(0).getString("type"))
+
+        val vGen = Local.parse("voice banao Namaste doston", "hinglish")!!
+        val vgAct = vGen.getJSONArray("actions").getJSONObject(0)
+        assertEquals("creator_studio", vgAct.getString("type"))
+        assertEquals(0, vgAct.getInt("tab"))
+        assertEquals("Namaste doston", vgAct.getString("prompt"))
+        assertTrue(vgAct.getBoolean("auto_run"))
+
+        val vidGen = Local.parse("video banao AI future in India", "hinglish")!!
+        val vidAct = vidGen.getJSONArray("actions").getJSONObject(0)
+        assertEquals("creator_studio", vidAct.getString("type"))
+        assertEquals(1, vidAct.getInt("tab"))
+        assertEquals("AI future in India", vidAct.getString("prompt"))
+
+        val vipAdd = Local.parse("Mummy ko VIP mein add karo", "hinglish")!!
+        assertEquals("vip_add", vipAdd.getJSONArray("actions").getJSONObject(0).getString("type"))
+        assertEquals("Mummy", vipAdd.getJSONArray("actions").getJSONObject(0).getString("name"))
+
+        val askOnce = Local.parse("ek baar poochkar bhejo", "hinglish")!!
+        assertEquals("self_setting", askOnce.getJSONArray("actions").getJSONObject(0).getString("type"))
+        assertEquals("direct_send", askOnce.getJSONArray("actions").getJSONObject(0).getString("key"))
+        assertEquals("false", askOnce.getJSONArray("actions").getJSONObject(0).getString("value"))
+
+        // 6. Active VIP alert hands-free reply & call
+        VipAlerts.pending = VipMessageContext("Mummy", "WhatsApp", "com.whatsapp", "Kab aaoge?", System.currentTimeMillis(), null)
+        val vipRep = Local.parse("reply karo 10 minute mein aa raha hoon", "hinglish")!!
+        val vrAct = vipRep.getJSONArray("actions").getJSONObject(0)
+        assertEquals("vip_reply", vrAct.getString("type"))
+        assertEquals("10 minute mein aa raha hoon", vrAct.getString("text"))
+
+        val vipCall = Local.parse("call karo", "hinglish")!!
+        assertEquals("call", vipCall.getJSONArray("actions").getJSONObject(0).getString("type"))
+        assertEquals("Mummy", vipCall.getJSONArray("actions").getJSONObject(0).getString("target"))
+        assertNull(VipAlerts.pending)
+    }
 }
+

@@ -119,8 +119,34 @@ class SarveshNotificationListener : NotificationListenerService() {
             FloatingSidebarService.refreshState()
         }
 
-        val appLabel = APP_LABELS[pkg] ?: return
+        val appLabel = APP_LABELS[pkg] ?: when (pkg) {
+            "com.google.android.gm" -> "Gmail"
+            "com.microsoft.office.outlook" -> "Outlook"
+            else -> null
+        } ?: return
         val prefs = getSharedPreferences("j", Context.MODE_PRIVATE)
+        val isGroup = extras.getBoolean(Notification.EXTRA_IS_GROUP_CONVERSATION, false)
+        val isNoise = incoming.isBlank() || sender.isBlank() ||
+            incoming.contains("new messages", true) || sender.equals("WhatsApp", true) || sender.equals("Instagram", true)
+        val replyAction = notif.actions?.firstOrNull { act ->
+            val inputs = act.remoteInputs
+            inputs != null && inputs.isNotEmpty() && act.actionIntent != null
+        }
+
+        // VIP / Important People urgent alert (works even when screen is locked/OFF & Away Mode is OFF!)
+        if (!isGroup && !isNoise && prefs.getBoolean("vip_alert_on", true)) {
+            val matchedVip = VipAlerts.matchesVip(sender, VipAlerts.list(this))
+            if (matchedVip != null && VipAlerts.shouldAlertNow("vip|$pkg|$matchedVip")) {
+                VipAlerts.pending = VipMessageContext(sender, appLabel, pkg, incoming, System.currentTimeMillis(), replyAction)
+                VipAlerts.postLockscreenAlert(this, sender, appLabel, incoming)
+                if (prefs.getBoolean("vip_speak_locked", true)) {
+                    JarvisService.announceVip?.invoke(sender, appLabel, incoming)
+                }
+                JarvisService.log?.invoke("VIP Alert ($appLabel • $sender): \"$incoming\"")
+            }
+        }
+
+        if (pkg !in APP_LABELS) return
         val awayOn = prefs.getBoolean("away_mode", false)
         val autoDmOn = prefs.getBoolean("auto_dm_on", false)
         if (!awayOn && !autoDmOn) return
@@ -133,16 +159,8 @@ class SarveshNotificationListener : NotificationListenerService() {
             else -> if (!prefs.getBoolean("dm_sms", true)) return
         }
 
-        // Skip group chats to avoid spamming
-        if (extras.getBoolean(Notification.EXTRA_IS_GROUP_CONVERSATION, false)) return
-        if (sender.isBlank() || incoming.isBlank()) return
-        // Ignore system status lines like "2 messages from..."
-        if (incoming.contains("new messages", true) || sender.equals("WhatsApp", true) || sender.equals("Instagram", true)) return
-
-        val replyAction = notif.actions?.firstOrNull { act ->
-            val inputs = act.remoteInputs
-            inputs != null && inputs.isNotEmpty() && act.actionIntent != null
-        } ?: return
+        if (isGroup || isNoise) return
+        val actReply = replyAction ?: return
 
         val key = "$pkg|$sender"
         val now = System.currentTimeMillis()
@@ -150,7 +168,7 @@ class SarveshNotificationListener : NotificationListenerService() {
         if (now - prev < COOLDOWN_MS) return
 
         val replyText = defaultAwayMsg(this)
-        val remoteInputs = replyAction.remoteInputs ?: return
+        val remoteInputs = actReply.remoteInputs ?: return
         val replyIntent = Intent()
         val bundle = Bundle()
         for (ri in remoteInputs) {
@@ -159,7 +177,7 @@ class SarveshNotificationListener : NotificationListenerService() {
         RemoteInput.addResultsToIntent(remoteInputs, replyIntent, bundle)
 
         try {
-            replyAction.actionIntent.send(this, 0, replyIntent)
+            actReply.actionIntent.send(this, 0, replyIntent)
             lastReplied[key] = now
             recordLog(this, appLabel, sender, incoming, replyText)
             JarvisService.log?.invoke("Auto-DM ($appLabel → $sender): \"$replyText\"")

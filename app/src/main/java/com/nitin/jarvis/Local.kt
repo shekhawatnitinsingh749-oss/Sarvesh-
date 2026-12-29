@@ -113,6 +113,30 @@ object Local {
             }
         }
 
+        // 1b. Active VIP Urgent Message follow-up (works right after locked-screen spoken alert!)
+        val vip = VipAlerts.pending
+        if (vip != null) {
+            if (nowMs - vip.at < 90_000L) {
+                if (isNo(t) || hasWord("ignore", "chhodo", "baad", "इग्नोर", "छोड़ो")) {
+                    VipAlerts.pending = null
+                    return reply(if (hi) "ठीक है, ${vip.sender} का मैसेज इग्नोर कर दिया।" else "Theek hai, ${vip.sender} ka message ignore kar diya.")
+                }
+                if (hasWord("call", "कॉल", "phone", "फोन")) {
+                    VipAlerts.pending = null
+                    return res(act("call").put("target", vip.sender).put("confirmed", true), say = "")
+                }
+                val vipRep = Regex("^(?:reply|jawab|answer|bol\\s+do|kah\\s+do|keh\\s+do|bhej\\s+do|रिप्लाई|जवाब)(?:\\s+(?:karo|do|bhejo|de|करो|दो|भेजो))?\\s*[:\\-]?\\s*(.+)", RegexOption.IGNORE_CASE).find(raw.trim())
+                if (vipRep != null) {
+                    val body = vipRep.groupValues[1].trim()
+                    if (body.isNotBlank()) {
+                        return res(act("vip_reply").put("text", body), say = "")
+                    }
+                }
+            } else {
+                VipAlerts.pending = null
+            }
+        }
+
         // 2. Pending confirmation ("X ko call/SMS/WhatsApp bhejun?"): handle yes/no or channel switch first
         val pend = Pending.action
         if (pend != null) {
@@ -120,6 +144,15 @@ object Local {
                 if (isNo(t)) {
                     Pending.action = null
                     return reply(if (hi) "ठीक है, रद्द कर दिया।" else "Theek hai, radd kar diya.")
+                }
+                val swSms = (hasWord("sms", "एसएमएस") && (pend.optString("type") == "whatsapp"))
+                val swWa = (hasSub("whatsapp", "व्हाट्सएप", "व्हाट्सऐप") && (pend.optString("type") == "sms"))
+                if (swSms || swWa) {
+                    val newType = if (swSms) "sms" else "whatsapp"
+                    pend.put("type", newType)
+                    pend.put("confirmed", true)
+                    Pending.action = null
+                    return res(pend, say = ok)
                 }
                 if (isYes(t)) {
                     Pending.action = null
@@ -261,6 +294,67 @@ object Local {
         if (wantsGenericPlay && !hasWord("band", "stop", "roko", "off", "बंद", "रोको")) {
             return res(act("streak_play").put("apps", "current"), say = "")
         }
+
+        // 4d. v2.9.8 Voice Studio, Presets, Pitch, Bluetooth Mic, Plugin Store, Creator Studio (Voice/Video), VIP Contacts & Ask-Once
+        if (hasSub("voice studio", "awaaz studio", "awaj studio", "awaaz setting", "awaj setting", "voice setting", "आवाज़ सेटिंग")) {
+            return res(act("voice_studio"), say = "")
+        }
+        if (hasSub("bluetooth mic", "bt mic", "earphone mic", "headset mic", "ब्लूटूथ माइक")) {
+            val on = !hasWord("off", "band", "disable", "बंद")
+            return res(act("bt_mic").put("enabled", on), say = "")
+        }
+        if (hasSub("pitch badhao", "awaaz patli", "awaj patli", "higher pitch")) {
+            return res(act("voice_pitch").put("delta", 0.08), say = "")
+        }
+        if (hasSub("pitch kam", "awaaz bhari", "awaj bhari", "lower pitch", "deep voice")) {
+            return res(act("voice_pitch").put("delta", -0.08), say = "")
+        }
+        VoicePresets.findPresetFromSpeech(t)?.let { preset ->
+            if (hasWord("voice", "awaaz", "awaj", "tone", "sound", "karo", "lagao", "set", "आवाज़", "करो")) {
+                return res(act("voice_preset").put("id", preset.id), say = "")
+            }
+        }
+        if (hasSub("plugin store", "plugins dikhao", "plugin add", "plugin kholo", "mere plugin", "all plugins", "प्लगइन")) {
+            return res(act("plugin_store"), say = "")
+        }
+        if (hasSub("ek baar pooch", "poochkar bhejo", "pooch kar bhejo", "poochkar message", "pooch kar message", "ask before send", "confirm before send")) {
+            return res(act("self_setting").put("key", "direct_send").put("value", "false"), say = "")
+        }
+        // VIP Important People Contacts
+        if (hasSub("vip list", "vip dikhao", "vip contacts", "jaruri log", "zaroori log", "vip kaun")) {
+            return res(act("vip_list"), say = "")
+        }
+        Regex("([\\p{L}][\\p{L}\\s]{1,20}?)\\s+ko\\s+vip\\s+(?:mein\\s+|me\\s+|mai\\s+)?(?:add|jodo|daalo|dal|rakh|save)(?:\\s+(?:karo|kar|do))?", RegexOption.IGNORE_CASE)
+            .find(raw.trim())?.let { m ->
+                val nm = m.groupValues[1].trim()
+                if (nm.length >= 2) return res(act("vip_add").put("name", nm), say = "")
+            }
+        Regex("vip\\s+(?:mein\\s+|add\\s+)?([\\p{L}][\\p{L}\\s]{1,20})$", RegexOption.IGNORE_CASE)
+            .find(raw.trim())?.let { m ->
+                val nm = m.groupValues[1].trim()
+                if (nm.length >= 2 && !nm.lowercase(Locale.ROOT).contains("list") && !nm.lowercase(Locale.ROOT).contains("dikhao") && !nm.lowercase(Locale.ROOT).contains("hatao")) {
+                    return res(act("vip_add").put("name", nm), say = "")
+                }
+            }
+        Regex("([\\p{L}][\\p{L}\\s]{1,20}?)\\s+ko\\s+vip\\s+(?:se\\s+)?(?:hatao|remove|delete|nikalo)(?:\\s+karo)?", RegexOption.IGNORE_CASE)
+            .find(raw.trim())?.let { m ->
+                val nm = m.groupValues[1].trim()
+                if (nm.length >= 2) return res(act("vip_remove").put("name", nm), say = "")
+            }
+        // Creator Studio: Prompt -> Voice (.wav), Video (.mp4), or hub
+        if (hasSub("creator studio", "media studio", "studio kholo")) {
+            return res(act("creator_studio").put("tab", 0), say = "")
+        }
+        Regex("(?:voice|audio|awaaz|awaj|आवाज़|ऑडियो)\\s+(?:banao|bana\\s*do|create|generate)(?:\\s+(?:karo|kar|do))?\\s*[:\\-]?\\s*(.*)", RegexOption.IGNORE_CASE)
+            .find(raw.trim())?.let { m ->
+                val prompt = m.groupValues[1].trim()
+                return res(act("creator_studio").put("tab", 0).put("prompt", prompt).put("auto_run", prompt.isNotBlank()), say = "")
+            }
+        Regex("(?:video|reel|short|वीडियो|रील)\\s+(?:banao|bana\\s*do|create|generate)(?:\\s+(?:karo|kar|do))?\\s*[:\\-]?\\s*(.*)", RegexOption.IGNORE_CASE)
+            .find(raw.trim())?.let { m ->
+                val prompt = m.groupValues[1].trim()
+                return res(act("creator_studio").put("tab", 1).put("prompt", prompt).put("auto_run", prompt.isNotBlank()), say = "")
+            }
 
         // 5. Offline personal memory: user name & notes
         val nameSet = Regex("(?:mera naam|my name is|मेरा नाम)\\s+([\\p{L}]+)(?:\\s+(?:hai|है))?", RegexOption.IGNORE_CASE).find(raw.trim())

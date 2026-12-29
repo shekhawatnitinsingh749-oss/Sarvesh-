@@ -26,12 +26,14 @@ class JarvisService : Service(), TextToSpeech.OnInitListener {
         @Volatile var rms: ((Float) -> Unit)? = null
         @Volatile var partial: ((String) -> Unit)? = null
         @Volatile var speakAlert: ((String) -> Unit)? = null
+        @Volatile var announceVip: ((sender: String, appLabel: String, message: String) -> Unit)? = null
         @Volatile var inst: JarvisService? = null
     }
 
     private val h = Handler(Looper.getMainLooper())
     private var sr: SpeechRecognizer? = null
     private lateinit var tts: TextToSpeech
+    private lateinit var btRouter: BluetoothMicRouter
     private var commandMode = false
     private var busy = false
     private var wake = false
@@ -300,6 +302,15 @@ class JarvisService : Service(), TextToSpeech.OnInitListener {
         super.onCreate()
         inst = this
         speakAlert = { msg -> speakOneShot(msg) }
+        announceVip = { sender, appLabel, message -> announceVipMessage(sender, appLabel, message) }
+        btRouter = BluetoothMicRouter(this) { routeLabel, isBt ->
+            note(if (isBt) "Bluetooth mic connected: $routeLabel" else "Earphone off — $routeLabel par shift ho gaya!")
+            if (!busy && keepListening()) {
+                killRec()
+                h.postDelayed({ if (!busy && keepListening()) listen() }, 380L)
+            }
+        }
+        btRouter.start()
         val ch = "jarvis"
         (getSystemService(NOTIFICATION_SERVICE) as NotificationManager)
             .createNotificationChannel(NotificationChannel(ch, "Sarvesh", NotificationManager.IMPORTANCE_LOW))
@@ -316,8 +327,8 @@ class JarvisService : Service(), TextToSpeech.OnInitListener {
             PendingIntent.FLAG_IMMUTABLE or PendingIntent.FLAG_UPDATE_CURRENT
         )
         val n = Notification.Builder(this, ch)
-            .setContentTitle("Sarvesh v2.9.7 chalu hai")
-            .setContentText("Auto-Play • Screen Q&A • Mail Search • Anti-Theft Guard")
+            .setContentTitle("Sarvesh v2.9.8 chalu hai")
+            .setContentText("Voice Studio • Plugins • BT Mic • VIP Alerts • Creator")
             .setSmallIcon(android.R.drawable.ic_btn_speak_now)
             .setContentIntent(openPi)
             .addAction(stopAct)
@@ -348,6 +359,12 @@ class JarvisService : Service(), TextToSpeech.OnInitListener {
                 killRec(); setMute(false); st(0)
                 stopForeground(STOP_FOREGROUND_REMOVE); stopSelf()
                 return START_NOT_STICKY
+            }
+            "REFRESH_AUDIO" -> {
+                if (::btRouter.isInitialized) btRouter.syncRoute(notify = true)
+            }
+            "REFRESH_VOICE" -> {
+                if (ttsReady) applyVoice(force = true)
             }
             "VOICE_ON" -> {
                 voiceMode = true; commandMode = false; errCount = 0; paused = false
@@ -384,37 +401,54 @@ class JarvisService : Service(), TextToSpeech.OnInitListener {
         return START_STICKY
     }
 
-    private fun voiceFor(lg: String): android.speech.tts.Voice? {
-        val want = if (lg == "hi") "hi" else "en"
-        return try {
-            val vs = (tts.voices ?: emptySet<android.speech.tts.Voice>())
-                .filter { it.locale.language == want }
-                .sortedWith(compareByDescending<android.speech.tts.Voice> { it.quality }.thenBy { it.name })
-            val saved = prefs().getString("voice_$lg", null)
-            vs.firstOrNull { it.name == saved } ?: vs.firstOrNull()
-        } catch (_: Exception) { null }
-    }
-
-    // Cached voice application — avoids sorting tts.voices on every utterance
+    // Cached voice application using shared VoicePresets (pitch, speed, male/offline preference!)
     private fun applyVoice(force: Boolean = false) {
         val lg = prefs().getString("lang", "hi") ?: "hi"
         val saved = prefs().getString("voice_$lg", "") ?: ""
-        val rate = prefs().getFloat("rate", 1.0f)
-        val sig = "$lg|$saved|$rate"
+        val rate = VoicePresets.savedRate(this)
+        val pitch = VoicePresets.savedPitch(this)
+        val presetId = VoicePresets.savedPresetId(this)
+        val sig = "$lg|$saved|$rate|$pitch|$presetId"
         if (!force && sig == appliedVoiceSig) return
         appliedVoiceSig = sig
+        VoicePresets.applyTts(this, tts)
+    }
 
-        val want = if (lg == "hi") Locale("hi", "IN") else Locale("en", "IN")
-        val r = tts.setLanguage(want)
-        val missing = r == TextToSpeech.LANG_MISSING_DATA || r == TextToSpeech.LANG_NOT_SUPPORTED
-        prefs().edit().putBoolean("hiMissing", lg == "hi" && missing).apply()
-        if (missing) {
-            if (tts.setLanguage(Locale("en", "IN")) < TextToSpeech.LANG_AVAILABLE) tts.setLanguage(Locale.US)
-        } else {
-            try { voiceFor(lg)?.let { tts.voice = it } } catch (_: Exception) {}
+    private fun announceVipMessage(sender: String, appLabel: String, message: String) {
+        val pm = getSystemService(POWER_SERVICE) as PowerManager
+        val wl = pm.newWakeLock(PowerManager.PARTIAL_WAKE_LOCK, "sarvesh:vip")
+        try { wl.acquire(18_000L) } catch (_: Exception) {}
+        val text = VipAlerts.buildAnnouncement(sender, appLabel, message, effLang())
+        val shouldListen = prefs().getBoolean("vip_listen_reply", true)
+        h.post {
+            if (!ttsReady) return@post
+            try {
+                tts.setAudioAttributes(
+                    android.media.AudioAttributes.Builder()
+                        .setUsage(android.media.AudioAttributes.USAGE_ALARM)
+                        .setContentType(android.media.AudioAttributes.CONTENT_TYPE_SPEECH)
+                        .build()
+                )
+            } catch (_: Exception) {}
+            say(text) {
+                try {
+                    tts.setAudioAttributes(
+                        android.media.AudioAttributes.Builder()
+                            .setUsage(android.media.AudioAttributes.USAGE_ASSISTANT)
+                            .setContentType(android.media.AudioAttributes.CONTENT_TYPE_SPEECH)
+                            .build()
+                    )
+                } catch (_: Exception) {}
+                if (shouldListen) {
+                    commandMode = true
+                    paused = false
+                    convoUntil = System.currentTimeMillis() + 35_000L
+                    h.postDelayed({ listen() }, 250L)
+                } else {
+                    resume()
+                }
+            }
         }
-        tts.setSpeechRate(rate)
-        tts.setPitch(1.0f)
     }
 
     override fun onInit(s: Int) {
@@ -530,6 +564,7 @@ class JarvisService : Service(), TextToSpeech.OnInitListener {
         h.post {
             st(1)
             setMute(true)
+            if (::btRouter.isInitialized) btRouter.syncRoute(notify = false)
             if (sr != null) { try { sr?.cancel() } catch (_: Exception) { killRec() } }
             if (sr == null) {
                 sr = SpeechRecognizer.createSpeechRecognizer(this)
@@ -596,9 +631,21 @@ class JarvisService : Service(), TextToSpeech.OnInitListener {
         busy = true
         st(2)
         val lg = effLang()
-        val ruleAct = if (Pending.draft == null && Pending.action == null) SelfConfig.matchRule(this, q) else null
+        val noPending = Pending.draft == null && Pending.action == null && VipAlerts.pending == null
+        val pluginMatch = if (noPending) PluginManager.matchTrigger(PluginManager.list(this), q) else null
+        val ruleAct = if (noPending && pluginMatch == null) SelfConfig.matchRule(this, q) else null
         val steps = if (ruleAct != null) Workflows.splitChainedCommand(ruleAct, splitOnAur = true) else listOf(q)
         Thread {
+            if (pluginMatch != null) {
+                val (sayText, det) = PluginManager.execute(this, pluginMatch.plugin, pluginMatch.query, lg)
+                h.post {
+                    if (det.isNotBlank()) note(det)
+                    busy = false
+                    note("Sarvesh: $sayText")
+                    say(Brain.spoken(sayText))
+                }
+                return@Thread
+            }
             if (ruleAct != null && steps.size > 1) {
                 val allResults = ArrayList<String>()
                 var selfChanged = false
@@ -610,7 +657,7 @@ class JarvisService : Service(), TextToSpeech.OnInitListener {
                         h.post { wakeScreen() }
                         for (i in 0 until acts.length()) {
                             val ao = acts.getJSONObject(i)
-                            if (ao.optString("type") == "self_setting") selfChanged = true
+                            if (ao.optString("type") == "self_setting" || ao.optString("type") == "voice_preset" || ao.optString("type") == "voice_pitch") selfChanged = true
                             val r = Actions.run(this, ao, effLang())
                             allResults.add(r)
                         }
@@ -654,7 +701,9 @@ class JarvisService : Service(), TextToSpeech.OnInitListener {
                 if (acts != null && acts.length() > 0) wakeScreen()
                 if (acts != null) for (i in 0 until acts.length()) {
                     val ao = acts.getJSONObject(i)
-                    if (ao.optString("type") == "self_setting") selfChanged = true
+                    val tp = ao.optString("type")
+                    if (tp == "self_setting" || tp == "voice_preset" || tp == "voice_pitch") selfChanged = true
+                    if (tp == "bt_mic" && ::btRouter.isInitialized) btRouter.syncRoute(notify = true)
                     results.add(bgResults[i] ?: Actions.run(this, ao, effLang()))
                 }
                 if (selfChanged) applyVoice(force = true)
@@ -668,9 +717,19 @@ class JarvisService : Service(), TextToSpeech.OnInitListener {
                 }
                 busy = false
                 val quiet = results.isNotEmpty() && results.all { it == "ok" }
+                val needsFollowUp = results.any { it.startsWith("?") } || out.optBoolean("draft_prompt") ||
+                    Pending.action != null || Pending.draft != null
                 if (quiet) {
                     beep()
                     resume(true)
+                } else if (needsFollowUp) {
+                    note("Sarvesh: $sayText")
+                    say(Brain.spoken(sayText)) {
+                        commandMode = true
+                        paused = false
+                        convoUntil = System.currentTimeMillis() + 30_000L
+                        h.postDelayed({ listen() }, 250L)
+                    }
                 } else {
                     note("Sarvesh: $sayText")
                     say(Brain.spoken(sayText))
@@ -691,6 +750,8 @@ class JarvisService : Service(), TextToSpeech.OnInitListener {
         AppWatch.stop()
         inst = null
         speakAlert = null
+        announceVip = null
+        if (::btRouter.isInitialized) btRouter.stop()
         try { unregisterReceiver(callRx) } catch (_: Exception) {}
         try { unregisterReceiver(batteryRx) } catch (_: Exception) {}
         try { unregisterReceiver(unlockRx) } catch (_: Exception) {}

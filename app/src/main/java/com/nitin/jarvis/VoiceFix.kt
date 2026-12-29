@@ -12,7 +12,9 @@ object VoiceFix {
         "Task Box", "sidebar", "Away Mode", "Auto-DM", "reply",
         "Apna", "WorkIndia", "Naukri", "email", "Gmail", "job", "dekho", "khana",
         "Ravi", "Rahul", "resume", "cover letter", "torch", "volume",
-        "alarm", "timer", "routine", "File Desk", "Image Studio"
+        "alarm", "timer", "routine", "File Desk", "Image Studio",
+        "Voice Studio", "Creator Studio", "Plugin Store", "Bluetooth mic",
+        "VIP", "Deep Male", "pitch", "audio", "video", "reel", "Mummy", "Papa"
     )
 
     private val replacements: List<Pair<Regex, String>> = listOf(

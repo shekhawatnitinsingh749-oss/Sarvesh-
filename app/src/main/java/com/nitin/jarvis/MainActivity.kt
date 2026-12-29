@@ -634,28 +634,17 @@ class MainActivity : Activity() {
         val t = tts ?: return
         val lg = lang()
         val saved = p.getString("voice_$lg", "") ?: ""
-        val rate = p.getFloat("rate", 1.0f)
-        val sig = "$lg|$saved|$rate"
+        val rate = VoicePresets.savedRate(this)
+        val pitch = VoicePresets.savedPitch(this)
+        val presetId = VoicePresets.savedPresetId(this)
+        val sig = "$lg|$saved|$rate|$pitch|$presetId"
         if (!force && sig == appliedTtsSig) return
         appliedTtsSig = sig
-
-        val want = if (lg == "hi") Locale("hi", "IN") else Locale("en", "IN")
-        val r = t.setLanguage(want)
-        val missing = r == TextToSpeech.LANG_MISSING_DATA || r == TextToSpeech.LANG_NOT_SUPPORTED
-        p.edit().putBoolean("hiMissing", lg == "hi" && missing).apply()
-        if (missing) {
-            if (!warned) {
-                warned = true
-                runOnUiThread { log("Hindi offline voice nahi mili; Roman mein bol raha hoon. Phone Settings > Text-to-speech se Hindi pack download karein.") }
-            }
-            if (t.setLanguage(Locale("en", "IN")) < TextToSpeech.LANG_AVAILABLE) t.setLanguage(Locale.US)
-        } else {
-            val vs = voiceList()
-            val v = vs.firstOrNull { it.name == saved } ?: vs.firstOrNull()
-            if (v != null) try { t.voice = v } catch (_: Exception) {}
+        val missing = VoicePresets.applyTts(this, t)
+        if (missing && !warned) {
+            warned = true
+            runOnUiThread { log("Hindi offline voice nahi mili; Roman mein bol raha hoon. Phone Settings > Text-to-speech se Hindi pack download karein.") }
         }
-        t.setSpeechRate(rate)
-        t.setPitch(1.0f)
     }
 
     private fun sample(): String = when (effLang()) {
@@ -701,9 +690,12 @@ class MainActivity : Activity() {
         val options = arrayOf(
             "Photo / Image attach karo",
             "File attach karo (code / txt / pdf)",
-            "Human Look (Front Camera Check-In)",
+            "Creator Studio (Voice WAV / Video MP4)",
             "Image create karo (Offline HD Studio)",
             "Nano Banana 2 (Cloud AI Image)",
+            "Voice & Bluetooth Mic Studio",
+            "Plugin Store (Add Custom Plugins)",
+            "Human Look (Front Camera Check-In)",
             "Task Box & Daily Streaks",
             "File / HTML create karo (File Desk)"
         )
@@ -721,11 +713,14 @@ class MainActivity : Activity() {
                             addCategory(Intent.CATEGORY_OPENABLE); type = "*/*"
                         }, REQ_PICK_FILE)
                     } catch (_: Exception) { log("File picker nahi khula") }
-                    2 -> startActivity(Intent(this, HumanVisionActivity::class.java).putExtra("autoSnap", true))
+                    2 -> startActivity(Intent(this, CreatorStudioActivity::class.java))
                     3 -> startActivity(Intent(this, ImageStudioActivity::class.java).putExtra("engine", "offline"))
                     4 -> startActivity(Intent(this, ImageStudioActivity::class.java).putExtra("engine", "nano_banana"))
-                    5 -> startActivity(Intent(this, TaskBoxActivity::class.java))
-                    6 -> startActivity(Intent(this, FileDeskActivity::class.java))
+                    5 -> startActivity(Intent(this, VoiceStudioActivity::class.java))
+                    6 -> startActivity(Intent(this, PluginStoreActivity::class.java))
+                    7 -> startActivity(Intent(this, HumanVisionActivity::class.java).putExtra("autoSnap", true))
+                    8 -> startActivity(Intent(this, TaskBoxActivity::class.java))
+                    9 -> startActivity(Intent(this, FileDeskActivity::class.java))
                 }
             }.setNegativeButton("Cancel", null).show()
     }
@@ -792,8 +787,22 @@ class MainActivity : Activity() {
         val attach = pendingAttachment
         clearAttachment()
 
-        // Self-learned custom rules ("jab main gym kahun to volume 90 karo aur spotify par phonk play karo")
-        if (attach == null && Pending.draft == null && Pending.action == null) {
+        // Installed Plugin trigger match (Macro & HTTPS Webhook plugins!)
+        if (attach == null && Pending.draft == null && Pending.action == null && VipAlerts.pending == null) {
+            val pm = PluginManager.matchTrigger(PluginManager.list(this), q)
+            if (pm != null) {
+                bubble("u", q, persist = true)
+                val lg = effLang()
+                Thread {
+                    val (sayText, det) = PluginManager.execute(this, pm.plugin, pm.query, lg)
+                    runOnUiThread {
+                        bubble("a", sayText, persist = true, badge = "PLUGIN")
+                        if (det.isNotBlank() && det != sayText) bubble("a", det, selectable = true, persist = true)
+                        speak(Brain.spoken(sayText))
+                    }
+                }.start()
+                return
+            }
             val ruleAct = SelfConfig.matchRule(this, q)
             if (ruleAct != null) {
                 bubble("u", q, persist = true)
@@ -916,7 +925,9 @@ class MainActivity : Activity() {
                     var selfChanged = false
                     if (acts != null) for (i in 0 until acts.length()) {
                         val ao = acts.getJSONObject(i)
-                        if (ao.optString("type") == "self_setting") selfChanged = true
+                        val tp = ao.optString("type")
+                        if (tp == "self_setting" || tp == "voice_preset" || tp == "voice_pitch") selfChanged = true
+                        if (tp == "bt_mic") startService(Intent(this, JarvisService::class.java).setAction("REFRESH_AUDIO"))
                         results.add(bgResults[i] ?: Actions.run(this, ao, lg))
                     }
                     if (selfChanged) {
@@ -1303,7 +1314,7 @@ class MainActivity : Activity() {
             scCol.addView(this)
         }
         TextView(this).apply {
-            text = "Sarvesh v2.9.5 • Human PA, Jobs/Email Digest & Mirror Eye"; textSize = 10f; setTextColor(UiTheme.MUTED)
+            text = "Sarvesh v2.9.8 • Voice Studio, Plugins, BT Mic & VIP"; textSize = 10f; setTextColor(UiTheme.MUTED)
             scCol.addView(this)
         }
         settingsHeader.addView(scCol, LinearLayout.LayoutParams(0, -2, 1f).apply { leftMargin = dp(10) })
@@ -1395,6 +1406,54 @@ class MainActivity : Activity() {
         heroCard.addView(storageBar, LinearLayout.LayoutParams(-1, dp(7)).apply { topMargin = dp(3) })
         sp.addView(heroCard, LinearLayout.LayoutParams(-1, -2).apply { topMargin = dp(10) })
 
+        // === 2x2 LUXURY STUDIO HUB GRID (Voice, Creator, Plugins, VIP) ===
+        fun hubTile(iconRes: Int, title: String, sub: String, c1: Int, c2: Int, onClick: () -> Unit): LinearLayout =
+            LinearLayout(this).apply {
+                orientation = LinearLayout.VERTICAL
+                background = UiTheme.gradientRound(this@MainActivity, c1, c2, 18)
+                setPadding(dp(13), dp(12), dp(13), dp(12))
+                elevation = dp(4).toFloat()
+                setOnClickListener { onClick() }
+                addView(UiTheme.iconView(this@MainActivity, iconRes, UiTheme.WHITE, 22))
+                TextView(this@MainActivity).apply {
+                    text = title; textSize = 13f; typeface = Typeface.DEFAULT_BOLD; setTextColor(UiTheme.WHITE)
+                    addView(this, LinearLayout.LayoutParams(-1, -2).apply { topMargin = dp(8) })
+                }
+                TextView(this@MainActivity).apply {
+                    text = sub; textSize = 9.5f; setTextColor(0xF0FFFFFF.toInt())
+                    addView(this, LinearLayout.LayoutParams(-1, -2).apply { topMargin = dp(2) })
+                }
+            }
+        val hubRow1 = LinearLayout(this).apply { orientation = LinearLayout.HORIZONTAL }
+        hubRow1.addView(
+            hubTile(R.drawable.ic_volume, "Voice & BT Studio", "Presets • Pitch • Earphone", 0xFF6B0F2B.toInt(), 0xFF280812.toInt()) {
+                startActivity(Intent(this, VoiceStudioActivity::class.java))
+            },
+            LinearLayout.LayoutParams(0, -2, 1f).apply { rightMargin = dp(5) }
+        )
+        hubRow1.addView(
+            hubTile(R.drawable.ic_image, "Creator Studio", "Voice WAV • Video • Img", 0xFF0E6F52.toInt(), 0xFF073B2B.toInt()) {
+                startActivity(Intent(this, CreatorStudioActivity::class.java))
+            },
+            LinearLayout.LayoutParams(0, -2, 1f).apply { leftMargin = dp(5) }
+        )
+        sp.addView(hubRow1, LinearLayout.LayoutParams(-1, -2).apply { topMargin = dp(10) })
+
+        val hubRow2 = LinearLayout(this).apply { orientation = LinearLayout.HORIZONTAL }
+        hubRow2.addView(
+            hubTile(R.drawable.ic_bolt, "Plugin Store", "Add • Macro • Webhooks", 0xFF9A4D09.toInt(), 0xFF4A2104.toInt()) {
+                startActivity(Intent(this, PluginStoreActivity::class.java))
+            },
+            LinearLayout.LayoutParams(0, -2, 1f).apply { rightMargin = dp(5) }
+        )
+        hubRow2.addView(
+            hubTile(R.drawable.ic_shield, "Task Box & Streaks", "Duolingo • Matiks • HUD", 0xFF4A154B.toInt(), 0xFF1F0A26.toInt()) {
+                startActivity(Intent(this, TaskBoxActivity::class.java))
+            },
+            LinearLayout.LayoutParams(0, -2, 1f).apply { leftMargin = dp(5) }
+        )
+        sp.addView(hubRow2, LinearLayout.LayoutParams(-1, -2).apply { topMargin = dp(10) })
+
         // === 1. BRAIN MODE ===
         val cBrain = studioCard(sp, R.drawable.ic_bolt, "Brain Mode", "Offline Only = zero network calls")
         cBrain.addView(
@@ -1412,8 +1471,8 @@ class MainActivity : Activity() {
             cBrain.addView(this, LinearLayout.LayoutParams(-1, -2).apply { topMargin = dp(8) })
         }
 
-        // === 2. MESSAGING & AUTO-SEND ===
-        val cMsg = studioCard(sp, R.drawable.ic_chat, "Smart Messaging & Auto-Send", "Multi-window + gesture WhatsApp auto-send")
+        // === 2. MESSAGING & CONFIRM-ONCE SEND ===
+        val cMsg = studioCard(sp, R.drawable.ic_chat, "Smart Messaging (Ask-Once)", "Ek baar poochkar mic kholega, Haan par bhej dega!")
         waAccBadgeTv = TextView(this).apply {
             textSize = 10.5f; typeface = Typeface.DEFAULT_BOLD; setPadding(dp(8), dp(3), dp(8), dp(3))
             cMsg.addView(this, LinearLayout.LayoutParams(-2, -2).apply { bottomMargin = dp(4) })
@@ -1427,15 +1486,79 @@ class MainActivity : Activity() {
         cMsg.addView(UiTheme.segmentedPills(this, listOf("Default: WhatsApp", "Default: SMS"), if (curCh == "sms") 1 else 0) { pos ->
             p.edit().putString("default_msg_channel", if (pos == 1) "sms" else "whatsapp").apply()
         })
+        cMsg.addView(UiTheme.switchRow(this, "Ek baar poochkar bhejo (Recommended)", "Ravi ko message bolne par ek baar poochega, Haan bolte hi bhej dega", !p.getBoolean("direct_send", false)) { askOnce ->
+            p.edit().putBoolean("direct_send", !askOnce).apply()
+        }.first)
         cMsg.addView(UiTheme.switchRow(this, "WhatsApp Auto-Send", "Send button khud dabaye (Accessibility zaroori)", p.getBoolean("wa_autosend", true)) {
             p.edit().putBoolean("wa_autosend", it).apply()
-        }.first)
-        cMsg.addView(UiTheme.switchRow(this, "Direct Send (exact match)", "Naam exact mile to bina confirmation bheje (optional)", p.getBoolean("direct_send", false)) {
-            p.edit().putBoolean("direct_send", it).apply()
         }.first)
         cMsg.addView(actionBtn("Accessibility Settings kholo (Auto-Send ke liye)") {
             startActivity(Intent(Settings.ACTION_ACCESSIBILITY_SETTINGS))
         }, LinearLayout.LayoutParams(-1, dp(40)).apply { topMargin = dp(8) })
+
+        // === 2b. VIP URGENT MESSAGE ALERTS (EVEN WHEN SCREEN LOCKED) ===
+        val cVip = studioCard(sp, R.drawable.ic_shield, "VIP Urgent Message Alerts", "Jaruri logo ka message phone lock par bhi bolkar bataye!")
+        cVip.addView(UiTheme.switchRow(this, "VIP Spoken Alert (Screen Locked)", "Screen OFF/locked ho tab bhi alarm volume par bolega", p.getBoolean("vip_alert_on", true)) {
+            p.edit().putBoolean("vip_alert_on", it).putBoolean("vip_speak_locked", it).apply()
+        }.first)
+        cVip.addView(UiTheme.switchRow(this, "Auto-Listen Reply / Call / Ignore", "Alert ke baad khud mic khol kar 'reply karo' ya 'call karo' sune", p.getBoolean("vip_listen_reply", true)) {
+            p.edit().putBoolean("vip_listen_reply", it).apply()
+        }.first)
+        val vipChipsBox = LinearLayout(this).apply { orientation = LinearLayout.VERTICAL }
+        fun renderVipList() {
+            vipChipsBox.removeAllViews()
+            val vips = VipAlerts.list(this)
+            if (vips.isEmpty()) {
+                TextView(this).apply {
+                    text = "Abhi koi VIP contact nahi hai. '+ Add VIP' dabao ya bolo: 'Mummy ko VIP mein add karo'"
+                    textSize = 11f; setTextColor(UiTheme.MUTED)
+                    vipChipsBox.addView(this)
+                }
+                return
+            }
+            for (nm in vips) {
+                val r = LinearLayout(this).apply {
+                    orientation = LinearLayout.HORIZONTAL; gravity = Gravity.CENTER_VERTICAL
+                    background = UiTheme.round(this@MainActivity, UiTheme.SOFT_RED, 10)
+                    setPadding(dp(10), dp(6), dp(6), dp(6))
+                }
+                TextView(this).apply {
+                    text = "★ $nm"; textSize = 12f; typeface = Typeface.DEFAULT_BOLD; setTextColor(UiTheme.RED)
+                    r.addView(this, LinearLayout.LayoutParams(0, -2, 1f))
+                }
+                r.addView(TextView(this).apply {
+                    text = "×"; textSize = 14f; typeface = Typeface.DEFAULT_BOLD; setTextColor(UiTheme.MUTED)
+                    setPadding(dp(8), 0, dp(6), 0)
+                    setOnClickListener { VipAlerts.remove(this@MainActivity, nm); renderVipList() }
+                })
+                vipChipsBox.addView(r, LinearLayout.LayoutParams(-1, -2).apply { topMargin = dp(4) })
+            }
+        }
+        cVip.addView(vipChipsBox, LinearLayout.LayoutParams(-1, -2).apply { topMargin = dp(4) })
+        twoCol(cVip,
+            actionBtn("+ Add VIP Contact", UiTheme.RED, UiTheme.WHITE) {
+                val et = EditText(this).apply { hint = "e.g. Mummy, Papa, Ravi, Boss" }
+                AlertDialog.Builder(this).setTitle("Add VIP Contact").setView(et)
+                    .setPositiveButton("Add") { _, _ ->
+                        val nm = et.text.toString().trim()
+                        if (VipAlerts.add(this, nm)) renderVipList()
+                        else Toast.makeText(this, "Valid naam dalo!", Toast.LENGTH_SHORT).show()
+                    }.setNegativeButton("Cancel", null).show()
+            },
+            actionBtn("Test VIP Alert", UiTheme.EMERALD, UiTheme.WHITE) {
+                val sampleSender = VipAlerts.list(this).firstOrNull() ?: "Mummy"
+                val msg = VipAlerts.buildAnnouncement(sampleSender, "WhatsApp", "Ghar kab aa rahe ho?", effLang())
+                VipAlerts.postLockscreenAlert(this, sampleSender, "WhatsApp", "Ghar kab aa rahe ho?")
+                speak(msg)
+                Toast.makeText(this, "VIP Lockscreen alert tested!", Toast.LENGTH_SHORT).show()
+            }
+        )
+        TextView(this).apply {
+            text = "Honest note: Screen OFF/locked hone par (Notification Access + service ON) alert bolkar aata hai; battery dead ya phone poori tarah power-off ho to koi bhi Android app nahi chal sakta."
+            textSize = 10f; setTextColor(UiTheme.MUTED)
+            cVip.addView(this, LinearLayout.LayoutParams(-1, -2).apply { topMargin = dp(6) })
+        }
+        renderVipList()
 
         // === 3. AWAY MODE & AUTO-DM ===
         val cAway = studioCard(sp, R.drawable.ic_shield, "Away Mode & Auto-DM", "Calls & WhatsApp/Instagram/SMS/Telegram reply")
@@ -1611,8 +1734,9 @@ class MainActivity : Activity() {
             }
         )
 
-        // === 8. LANGUAGE, VOICE & SPEED ===
-        val cVoice = studioCard(sp, R.drawable.ic_volume, "Language, Awaaz & Speed", "Offline voice pack support")
+        // === 8. LANGUAGE, VOICE & BLUETOOTH MIC ===
+        val activePreset = VoicePresets.byId(VoicePresets.savedPresetId(this))?.title ?: "Warm Classic"
+        val cVoice = studioCard(sp, R.drawable.ic_volume, "Language, Awaaz & Bluetooth Mic", "Preset: $activePreset • Pitch ${String.format(Locale.US, "%.2f", VoicePresets.savedPitch(this))} • ${BluetoothMicRouter.currentRouteLabel}")
         cVoice.addView(UiTheme.segmentedPills(this, listOf("हिंदी", "Hinglish", "English"), langs.indexOf(lang()).coerceAtLeast(0)) { pos ->
             p.edit().putString("lang", langs[pos]).apply(); applyTts(force = true)
         })
@@ -1621,11 +1745,18 @@ class MainActivity : Activity() {
             p.edit().putFloat("rate", rates[pos]).apply(); applyTts(force = true)
         }
         cVoice.addView(rateRow, LinearLayout.LayoutParams(-1, -2).apply { topMargin = dp(8) })
+        cVoice.addView(UiTheme.switchRow(this, "Bluetooth Mic Auto-Switch", "Earphone band hone par phone mic khud chalu rahega", p.getBoolean("bt_mic_enabled", true)) {
+            p.edit().putBoolean("bt_mic_enabled", it).apply()
+            startService(Intent(this, JarvisService::class.java).setAction("REFRESH_AUDIO"))
+        }.first)
+        twoCol(cVoice,
+            actionBtn("Voice & BT Studio", UiTheme.RED, UiTheme.WHITE) { startActivity(Intent(this, VoiceStudioActivity::class.java)) },
+            actionBtn("Awaaz Test", UiTheme.EMERALD, UiTheme.WHITE) { showChat(); speak(sample()) }
+        )
         twoCol(cVoice,
             actionBtn("Awaaz Chuno") { showChat(); pickVoice() },
             actionBtn("Next Voice") { showChat(); nextVoice() }
         )
-        cVoice.addView(actionBtn("Awaaz Test") { showChat(); speak(sample()) }, LinearLayout.LayoutParams(-1, dp(40)).apply { topMargin = dp(8) })
 
         // === 8b. PC ROUTINES & WORKSPACE STUDIO ===
         val cStudio = studioCard(sp, R.drawable.ic_image, "Studio Tools, Task Box & Sidebar", "Streaks, Edge Sidebar, File Desk, Nano Banana 2")

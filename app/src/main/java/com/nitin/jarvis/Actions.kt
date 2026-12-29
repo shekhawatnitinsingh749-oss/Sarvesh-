@@ -1071,12 +1071,82 @@ object Actions {
                         )
                     } else {
                         val styleIdx = when (kind) { "logo" -> MediaStudio.STYLE_MINIMAL; "wallpaper" -> MediaStudio.STYLE_NEON; else -> MediaStudio.STYLE_CRIMSON }
-                        val bmp = MediaStudio.generateGraphic(prompt, "Created offline with Sarvesh V2.9.7", styleIdx, ratioIdx)
+                        val bmp = MediaStudio.generateGraphic(prompt, "Created offline with Sarvesh V2.9.8", styleIdx, ratioIdx)
                         val savedFile = MediaStudio.saveToAppFiles(c, bmp, kind)
                         val galleryUri = MediaStudio.saveToGallery(c, bmp, prompt)
                         bmp.recycle()
                         val gNote = if (galleryUri != null) " (Gallery > Pictures/Sarvesh mein save!)" else ""
                         "=IMG:${savedFile.absolutePath}$DETAIL_SEP${m("'$prompt' ka $kind ban gaya$gNote", "'$prompt' का $kind बन गया$gNote")}"
+                    }
+                }
+                "voice_studio" -> {
+                    launch(c, Intent(c, VoiceStudioActivity::class.java))
+                    "=" + m("Voice & Bluetooth Mic Studio khol diya!", "वॉइस और ब्लूटूथ माइक स्टूडियो खोल दिया!")
+                }
+                "voice_preset" -> {
+                    val pr = VoicePresets.byId(a.optString("id")) ?: VoicePresets.ALL[1]
+                    VoicePresets.savePreset(c, pr)
+                    "=" + m("Awaaz preset '${pr.title}' set ho gaya (pitch ${pr.pitch}, speed ${pr.rate}x)!", "आवाज़ प्रीसेट '${pr.title}' सेट हो गया!")
+                }
+                "voice_pitch" -> {
+                    val delta = a.optDouble("delta", 0.08).toFloat()
+                    val next = VoicePresets.clampPitch(VoicePresets.savedPitch(c) + delta)
+                    c.getSharedPreferences("j", Context.MODE_PRIVATE).edit().putFloat("pitch", next).apply()
+                    "=" + m("Awaaz pitch ${String.format(java.util.Locale.US, "%.2f", next)} kar di!", "आवाज़ पिच ${String.format(java.util.Locale.US, "%.2f", next)} कर दी!")
+                }
+                "bt_mic" -> {
+                    val on = a.optBoolean("enabled", true)
+                    c.getSharedPreferences("j", Context.MODE_PRIVATE).edit().putBoolean("bt_mic_enabled", on).apply()
+                    "=" + if (on) m("Bluetooth Mic auto-route ON! Earphone band hone par phone mic khud chalega.", "ब्लूटूथ माइक ऑटो-रूट चालू!")
+                    else m("Bluetooth Mic routing OFF — sirf phone mic chalega.", "ब्लूटूथ माइक बंद — फोन माइक चालू!")
+                }
+                "plugin_store" -> {
+                    launch(c, Intent(c, PluginStoreActivity::class.java))
+                    val cnt = PluginManager.list(c).size
+                    "=" + m("Plugin Store khol diya ($cnt installed)!", "प्लगइन स्टोर खोल दिया ($cnt इंस्टॉल)!")
+                }
+                "creator_studio" -> {
+                    val tab = a.optInt("tab", 0).coerceIn(0, 2)
+                    val pr = a.optString("prompt")
+                    val autoRun = a.optBoolean("auto_run", false)
+                    launch(
+                        c,
+                        Intent(c, CreatorStudioActivity::class.java)
+                            .putExtra("tab", tab)
+                            .putExtra("prompt", pr)
+                            .putExtra("autoRun", autoRun)
+                    )
+                    val label = when (tab) { 1 -> "Video (.mp4)"; 2 -> "Image"; else -> "Voice (.wav)" }
+                    "=" + m("Creator Studio ($label) khol diya" + if (autoRun) " — bana raha hoon!" else "!", "क्रिएटर स्टूडियो ($label) खोल दिया!")
+                }
+                "vip_add" -> {
+                    val nm = a.optString("name").trim()
+                    if (VipAlerts.add(c, nm)) {
+                        "=" + m("$nm ko VIP Alerts mein add kar diya! Ab phone lock ho tab bhi inka message bolkar bataunga.", "$nm को VIP में जोड़ दिया!")
+                    } else {
+                        "=" + m("$nm pehle se VIP list mein hai (ya naam galat hai).", "$nm पहले से VIP लिस्ट में है।")
+                    }
+                }
+                "vip_remove" -> {
+                    val nm = a.optString("name").trim()
+                    if (VipAlerts.remove(c, nm)) "=" + m("$nm ko VIP list se hata diya.", "$nm को VIP लिस्ट से हटा दिया।")
+                    else "!" + m("$nm VIP list mein nahi mila.", "$nm VIP लिस्ट में नहीं मिला।")
+                }
+                "vip_list" -> {
+                    val list = VipAlerts.list(c)
+                    if (list.isEmpty()) "=" + m("Abhi koi VIP contact nahi hai. Boliye: 'Mummy ko VIP mein add karo'!", "अभी कोई VIP कॉन्टैक्ट नहीं है।")
+                    else "=" + m("VIP contacts: ${list.joinToString(", ")}", "VIP कॉन्टैक्ट्स: ${list.joinToString(", ")}")
+                }
+                "vip_reply" -> {
+                    val body = a.optString("text").trim()
+                    val ctx = VipAlerts.pending
+                    if (ctx == null) {
+                        "!" + m("Abhi koi active VIP message nahi hai.", "अभी कोई सक्रिय VIP मैसेज नहीं है।")
+                    } else if (VipAlerts.replyToPending(c, body)) {
+                        "=" + m("${ctx.sender} ko reply bhej diya: \"$body\"", "${ctx.sender} को रिप्लाई भेज दिया: \"$body\"")
+                    } else {
+                        VipAlerts.pending = null
+                        run(c, JSONObject().put("type", if (ctx.appLabel == "SMS") "sms" else "whatsapp").put("target", ctx.sender).put("text", body), lang)
                     }
                 }
                 "volume_delta" -> {
