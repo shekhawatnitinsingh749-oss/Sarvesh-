@@ -168,7 +168,7 @@ object SocialPilot {
                     if (a.clickSafeButtonFiltered(tabLabels, setOf(activePkg), StreakPilot::isBlockedGamePromo, preferGesture = true)) {
                         statusText = if (activePkg == PKG_INSTAGRAM) "Reels tab khola…" else "Shorts tab khola…"
                         FloatingSidebarService.refreshState()
-                        h.postDelayed(this, 1800L)
+                        h.postDelayed(this, 1150L)
                         return
                     }
                 }
@@ -185,7 +185,7 @@ object SocialPilot {
             }
         }
         tickRunnable = r
-        h.postDelayed(r, if (launched) 1900L else 600L)
+        h.postDelayed(r, if (launched) 1400L else 400L)
 
         val tabWord = if (pkg == PKG_INSTAGRAM) "Reels" else if (pkg == PKG_YOUTUBE) "Shorts" else "Feed"
         return "=$label $tabWord auto-scroll shuru (${intervalMs / 1000L}s)! Band karne ke liye 'scroll band karo' bolein ya Sidebar par ■ dabayein."

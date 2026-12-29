@@ -54,7 +54,7 @@ object StreakPilot {
     private val matchedPairKeys: MutableSet<String> = mutableSetOf()
     private var activeAlertCb: ((String) -> Unit)? = null
 
-    private const val POLL_MS = 850L
+    private const val POLL_MS = 520L
     private const val MAX_SESSION_MS = 12 * 60_000L
     @Volatile private var aiCooldownUntilMs: Long = 0L
     @Volatile private var ai429Count: Int = 0
@@ -717,8 +717,8 @@ object StreakPilot {
                             FloatingSidebarService.refreshState()
                             h.postDelayed({
                                 acc.clickSafeButtonFiltered(POST_ANSWER_SUBMIT_LABELS, targetPkgs, ::isBlockedGamePromo, preferGesture = true)
-                            }, 340L)
-                            h.postDelayed(this, 680L)
+                            }, 220L)
+                            h.postDelayed(this, 480L)
                             return
                         } else {
                             keypadInFlight = true
@@ -734,7 +734,7 @@ object StreakPilot {
                                 }
                                 FloatingSidebarService.refreshState()
                             }
-                            h.postDelayed(this, 850L)
+                            h.postDelayed(this, 550L)
                             return
                         }
                     }
@@ -748,7 +748,7 @@ object StreakPilot {
                         statusText = "Tile eq: ${seq.joinToString(" ")}"
                         FloatingSidebarService.refreshState()
                         executeTapSequence(acc, ScreenQa.GameMove("tap", seq, reason = "tile_eq"), screenSig, targetPkgs)
-                        h.postDelayed(this, 2050L)
+                        h.postDelayed(this, 1650L)
                         return
                     }
                 }
@@ -766,7 +766,7 @@ object StreakPilot {
                                 screenSig,
                                 targetPkgs,
                                 allowSubmit = false,
-                                stepDelayMs = 360L,
+                                stepDelayMs = 310L,
                                 markSucceeded = false,
                                 onComplete = {
                                     for (i in 0 until pairSeq.size step 2) {
@@ -774,7 +774,7 @@ object StreakPilot {
                                     }
                                 }
                             )
-                            h.postDelayed(this, 390L * pairSeq.size + 650L)
+                            h.postDelayed(this, 340L * pairSeq.size + 520L)
                             return
                         }
                     } else if (isSent) {
@@ -783,7 +783,7 @@ object StreakPilot {
                             statusText = "Sentence: ${sentWords.joinToString(" ")}"
                             FloatingSidebarService.refreshState()
                             executeTapSequence(acc, ScreenQa.GameMove("tap", sentWords, reason = "offline_sent"), screenSig, targetPkgs)
-                            h.postDelayed(this, 300L * sentWords.size + 700L)
+                            h.postDelayed(this, 260L * sentWords.size + 550L)
                             return
                         }
                     } else {
@@ -795,8 +795,8 @@ object StreakPilot {
                             FloatingSidebarService.refreshState()
                             h.postDelayed({
                                 acc.clickSafeButtonFiltered(POST_ANSWER_SUBMIT_LABELS, targetPkgs, ::isBlockedGamePromo, preferGesture = true)
-                            }, 420L)
-                            h.postDelayed(this, 900L)
+                            }, 260L)
+                            h.postDelayed(this, 620L)
                             return
                         }
                     }
@@ -804,9 +804,9 @@ object StreakPilot {
 
                 // 5. Online Gemini + Vision Auto-Player (plays Duolingo pairs/word-bank/MCQ/typing, Matiks tile/MCQ & Canvas games via tap_xy!)
                 val retryCoolOk = isForce ||
-                    (screenSig != lastScreenSig && now - lastAiMoveAt > 1200L) ||
-                    (screenSig != lastSucceededSig && now - lastAiMoveAt > 2800L) ||
-                    (now - lastAiMoveAt > 6500L)
+                    (screenSig != lastScreenSig && now - lastAiMoveAt > 650L) ||
+                    (screenSig != lastSucceededSig && now - lastAiMoveAt > 1800L) ||
+                    (now - lastAiMoveAt > 5000L)
                 val failCount = failedSigCounts[screenSig] ?: 0
                 val needScreenshot = Build.VERSION.SDK_INT >= 30 && (isTileEq || isPairs || lines.size <= 6 || options.size <= 2 || failCount > 0 || isForce)
                 val canQueryScreen = lines.size >= 2 || options.isNotEmpty() || dump.hasEditable || needScreenshot
@@ -891,7 +891,7 @@ object StreakPilot {
                                                 screenSig,
                                                 setOf(targetPkgCopy),
                                                 allowSubmit = !isPairs,
-                                                stepDelayMs = if (isPairs) 360L else 280L,
+                                                stepDelayMs = if (isPairs) 310L else 240L,
                                                 markSucceeded = !isPairs,
                                                 onComplete = if (isPairs) {
                                                     {
@@ -917,12 +917,12 @@ object StreakPilot {
                     } else {
                         runMoveWithBitmap(null)
                     }
-                    h.postDelayed(this, 1300L)
+                    h.postDelayed(this, 850L)
                     return
                 }
 
                 // 6. Safe menu advance — on active quiz/sentence/pairs screens exclude CHECK buttons so we NEVER burn energy on empty/partial answers!
-                if (autoAdvance && (isForce || now - lastAdvanceAt > 1200L)) {
+                if (autoAdvance && (isForce || now - lastAdvanceAt > 800L)) {
                     val safeLabels = if ((isSent || isDuoImg || isPairs) && screenSig != lastSucceededSig) SAFE_MENU_ONLY_LABELS else SAFE_ADVANCE_LABELS
                     val clicked = acc.clickSafeButtonFiltered(safeLabels, targetPkgs, ::isBlockedGamePromo, preferGesture = true)
                     if (clicked) {
@@ -963,7 +963,7 @@ object StreakPilot {
             }
         }
         tickRunnable = r
-        h.postDelayed(r, if (launched) 1100L else 300L)
+        h.postDelayed(r, if (launched) 750L else 220L)
 
         val apiKey = (prefs.getString("key", "") ?: "").filter { !it.isWhitespace() }
         val aiReady = NetworkUtils.isOnline(appCtx) && apiKey.isNotBlank() && NetworkUtils.brainMode(appCtx) != NetworkUtils.MODE_OFFLINE
@@ -983,7 +983,7 @@ object StreakPilot {
         screenSig: String,
         targetPkgs: Set<String>,
         allowSubmit: Boolean = true,
-        stepDelayMs: Long = 280L,
+        stepDelayMs: Long = 240L,
         markSucceeded: Boolean = true,
         onComplete: (() -> Unit)? = null
     ) {
@@ -1012,7 +1012,7 @@ object StreakPilot {
                     if (allowSubmit) {
                         h.postDelayed({
                             acc.clickSafeButtonFiltered(POST_ANSWER_SUBMIT_LABELS, targetPkgs, ::isBlockedGamePromo, preferGesture = true)
-                        }, 380L)
+                        }, 260L)
                     }
                 } else if (tappedCount > 0) {
                     // Partial sequence tapped — DO NOT hit CHECK (prevents burning Duolingo energy!)

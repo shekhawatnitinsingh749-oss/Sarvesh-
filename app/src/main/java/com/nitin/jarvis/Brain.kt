@@ -215,8 +215,8 @@ Samay: ${java.util.Date()}$memLine"""
                         .put("generationConfig", gc)
                     val c = URL("${GeminiModels.BASE_URL}/models/$m:generateContent").openConnection() as HttpURLConnection
                     c.requestMethod = "POST"; c.doOutput = true
-                    c.connectTimeout = if (first) 3500 else 5000
-                    c.readTimeout = if (first) 7000 else 13000
+                    c.connectTimeout = if (first) 2800 else 4500
+                    c.readTimeout = if (first) 6000 else 11000
                     c.setRequestProperty("x-goog-api-key", key)
                     c.setRequestProperty("content-type", "application/json")
                     c.outputStream.use { it.write(body.toString().toByteArray()) }

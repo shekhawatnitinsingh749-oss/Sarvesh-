@@ -606,7 +606,7 @@ Sirf JSON return karo: {"say":"seedha 1-2 line ka jawab","detail":"poora explana
                 val conn = URL("${GeminiModels.BASE_URL}/models/$model:generateContent")
                     .openConnection() as HttpURLConnection
                 conn.requestMethod = "POST"; conn.doOutput = true
-                conn.connectTimeout = 5000; conn.readTimeout = 11000
+                conn.connectTimeout = 3500; conn.readTimeout = 8500
                 conn.setRequestProperty("x-goog-api-key", key)
                 conn.setRequestProperty("content-type", "application/json")
                 conn.outputStream.use { it.write(body.toString().toByteArray()) }
@@ -726,7 +726,7 @@ ${options.take(40).joinToString(" | ")}"""
         if (screenshotBmp != null) {
             try {
                 val bos = ByteArrayOutputStream()
-                screenshotBmp.compress(Bitmap.CompressFormat.JPEG, 68, bos)
+                screenshotBmp.compress(Bitmap.CompressFormat.JPEG, 60, bos)
                 val b64 = Base64.encodeToString(bos.toByteArray(), Base64.NO_WRAP)
                 parts.put(JSONObject().put("inlineData", JSONObject().put("mimeType", "image/jpeg").put("data", b64)))
             } catch (_: Exception) {}
@@ -749,7 +749,7 @@ ${options.take(40).joinToString(" | ")}"""
                 val conn = URL("${GeminiModels.BASE_URL}/models/$model:generateContent")
                     .openConnection() as HttpURLConnection
                 conn.requestMethod = "POST"; conn.doOutput = true
-                conn.connectTimeout = 4500; conn.readTimeout = 10000
+                conn.connectTimeout = 3000; conn.readTimeout = 7500
                 conn.setRequestProperty("x-goog-api-key", key)
                 conn.setRequestProperty("content-type", "application/json")
                 conn.outputStream.use { it.write(body.toString().toByteArray()) }

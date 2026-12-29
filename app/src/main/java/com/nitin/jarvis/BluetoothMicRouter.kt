@@ -60,13 +60,13 @@ class BluetoothMicRouter(
     private val deviceCallback = object : AudioDeviceCallback() {
         override fun onAudioDevicesAdded(addedDevices: Array<out AudioDeviceInfo>?) {
             if (addedDevices?.any { isHeadsetType(it.type) } == true) {
-                h.postDelayed({ syncRoute(notify = true) }, 350L)
+                h.postDelayed({ syncRoute(notify = true) }, 180L)
             }
         }
 
         override fun onAudioDevicesRemoved(removedDevices: Array<out AudioDeviceInfo>?) {
             if (removedDevices?.any { isHeadsetType(it.type) } == true) {
-                h.postDelayed({ syncRoute(notify = true) }, 150L)
+                h.postDelayed({ syncRoute(notify = true) }, 60L)
             }
         }
     }
@@ -80,7 +80,7 @@ class BluetoothMicRouter(
                         releaseBtAudio()
                         updateLabel("Phone Mic", false, notify = true)
                     } else if (state == BluetoothHeadset.STATE_CONNECTED) {
-                        h.postDelayed({ syncRoute(notify = true) }, 450L)
+                        h.postDelayed({ syncRoute(notify = true) }, 220L)
                     }
                 }
                 AudioManager.ACTION_SCO_AUDIO_STATE_UPDATED -> {
@@ -92,7 +92,7 @@ class BluetoothMicRouter(
                     }
                 }
                 Intent.ACTION_HEADSET_PLUG -> {
-                    h.postDelayed({ syncRoute(notify = true) }, 200L)
+                    h.postDelayed({ syncRoute(notify = true) }, 100L)
                 }
             }
         }
@@ -146,9 +146,14 @@ class BluetoothMicRouter(
                         it.type == AudioDeviceInfo.TYPE_BLE_HEADSET
                 }
                 if (btDev != null) {
+                    val nm = btDev.productName?.toString()?.takeIf { it.isNotBlank() } ?: "Bluetooth Headset"
+                    // Fast path: skip HAL re-negotiation when this exact BT headset is already routed!
+                    if (isBluetoothActive && am.communicationDevice?.id == btDev.id) {
+                        updateLabel("BT: $nm", true, notify)
+                        return
+                    }
                     am.mode = AudioManager.MODE_IN_COMMUNICATION
                     val ok = am.setCommunicationDevice(btDev)
-                    val nm = btDev.productName?.toString()?.takeIf { it.isNotBlank() } ?: "Bluetooth Headset"
                     if (ok) {
                         updateLabel("BT: $nm", true, notify)
                         return

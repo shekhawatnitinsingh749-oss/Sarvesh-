@@ -14,7 +14,9 @@ object VoiceFix {
         "Ravi", "Rahul", "resume", "cover letter", "torch", "volume",
         "alarm", "timer", "routine", "File Desk", "Image Studio",
         "Voice Studio", "Creator Studio", "Plugin Store", "Bluetooth mic",
-        "VIP", "Deep Male", "pitch", "audio", "video", "reel", "Mummy", "Papa"
+        "VIP", "Deep Male", "pitch", "audio", "video", "reel", "reels", "shorts",
+        "Instagram", "YouTube", "gallery", "scroll", "auto scroll", "next reel",
+        "scroll band", "upload", "post", "share", "Mummy", "Papa"
     )
 
     private val replacements: List<Pair<Regex, String>> = listOf(
@@ -34,6 +36,18 @@ object VoiceFix {
         Regex("(?:स्पॉटिफाई|स्पॉटीफाई|स्पोटीफाई)") to "spotify",
         Regex("\\b(?:funk|phonek|fhonk|phonks|ponk)\\b", RegexOption.IGNORE_CASE) to "phonk",
         Regex("(?:फोनक|फोंक|फंक)") to "phonk",
+        Regex("\\b(?:instragram|instgram|instagrm|insta\\s*gram)\\b", RegexOption.IGNORE_CASE) to "instagram",
+        Regex("(?:इंस्टाग्राम|इन्सटाग्राम|इंस्टा\\s*ग्राम)") to "instagram",
+        Regex("\\b(?:utube|you\\s*tube|yutube|yotube)\\b", RegexOption.IGNORE_CASE) to "youtube",
+        Regex("(?:यूट्यूब|यू\\s*ट्यूब)") to "youtube",
+        Regex("\\b(?:rils|reals|reles)\\b", RegexOption.IGNORE_CASE) to "reels",
+        Regex("(?:रील्स|रिल्स)") to "reels",
+        Regex("(?:शॉर्ट्स|शोट्स)") to "shorts",
+        Regex("\\b(?:galery|galry|gellery|gallary)\\b", RegexOption.IGNORE_CASE) to "gallery",
+        Regex("(?:गैलरी|गेलरी)") to "gallery",
+        Regex("\\b(?:skrol|scrol|iskrol)\\b", RegexOption.IGNORE_CASE) to "scroll",
+        Regex("(?:स्क्रॉल|स्क्रोल)") to "scroll",
+        Regex("(?:अपलोड)") to "upload",
         Regex("\\b(?:side\\s+bar|said\\s+bar|saidbar)\\b", RegexOption.IGNORE_CASE) to "sidebar",
         Regex("(?:साइड\\s*बार)") to "sidebar",
         Regex("\\b(?:task\\s*box|tusk\\s+box|task\\s+boks)\\b", RegexOption.IGNORE_CASE) to "task box",
@@ -52,7 +66,9 @@ object VoiceFix {
         "apna", "workindia", "naukri", "email", "gmail", "job", "dekho", "khana",
         "sidebar", "task box", "task", "away", "reply", "jawab", "torch",
         "volume", "alarm", "timer", "battery", "resume", "note", "notes",
-        "routine", "call", "message", "msg", "kholo", "bhejo", "khelo", "khel"
+        "routine", "call", "message", "msg", "kholo", "bhejo", "khelo", "khel",
+        "instagram", "youtube", "reel", "reels", "shorts", "gallery", "scroll",
+        "upload", "post", "share", "band", "ruko", "next"
     )
 
     fun normalize(raw: String): String {

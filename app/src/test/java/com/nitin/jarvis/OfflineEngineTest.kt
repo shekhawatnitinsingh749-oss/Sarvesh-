@@ -1079,4 +1079,28 @@ class OfflineEngineTest {
             .getJSONArray("actions").getJSONObject(0)
         assertEquals("creator_studio", cs.getString("type"))
     }
+
+    @Test
+    fun v2915TurboListeningVoiceFixAndFastRouting() {
+        // 1. Misheard Hinglish & Hindi social commands normalize cleanly
+        assertEquals("instagram per reels scroll karo", VoiceFix.normalize("instragram per rils स्क्रोल करो").lowercase().replace("करो", "karo").replace("पर", "per"))
+        val normYt = VoiceFix.normalize("utube पर शॉर्ट्स गेलरी से अपलोड करो")
+        assertTrue(normYt.contains("youtube", true))
+        assertTrue(normYt.contains("shorts", true))
+        assertTrue(normYt.contains("gallery", true))
+        assertTrue(normYt.contains("upload", true))
+
+        // Normalized Hindi/Hinglish phrase routes immediately to share_video_to_app
+        val actYt = Local.parse(normYt, "hi")!!.getJSONArray("actions").getJSONObject(0)
+        assertEquals("share_video_to_app", actYt.getString("type"))
+        assertEquals("youtube", actYt.getString("target"))
+
+        // 2. pickBestCandidate promotes domain-relevant command over irrelevant ASR rank 0
+        val best = VoiceFix.pickBestCandidate(
+            listOf("in star gram par real score karo", "instragram par rils scroll karo")
+        )
+        assertTrue(best.contains("instagram", true))
+        assertTrue(best.contains("reels", true))
+        assertTrue(best.contains("scroll", true))
+    }
 }

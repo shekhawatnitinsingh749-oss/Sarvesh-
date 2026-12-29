@@ -443,7 +443,7 @@ class JarvisService : Service(), TextToSpeech.OnInitListener {
                     commandMode = true
                     paused = false
                     convoUntil = System.currentTimeMillis() + 35_000L
-                    h.postDelayed({ listen() }, 250L)
+                    h.postDelayed({ listen() }, 140L)
                 } else {
                     resume()
                 }
@@ -463,8 +463,8 @@ class JarvisService : Service(), TextToSpeech.OnInitListener {
         convoUntil = System.currentTimeMillis() + 25000
         if (keepListening()) {
             st(1)
-            // 260ms acoustic echo guard after TTS finishes so Sarvesh doesn't hear its own tail
-            h.postDelayed({ listen() }, if (fast) 120L else 320L)
+            // Short acoustic echo guard after TTS finishes so Sarvesh listens back almost instantly
+            h.postDelayed({ listen() }, if (fast) 70L else 180L)
         } else {
             setMute(false)
             st(0)
@@ -501,20 +501,27 @@ class JarvisService : Service(), TextToSpeech.OnInitListener {
     }
 
     private var forceOfflineRetry = false
+    private var lastPartialText = ""
 
     private val recListener = object : RecognitionListener {
         override fun onResults(r: Bundle?) {
             errCount = 0
             forceOfflineRetry = false
             val list = r?.getStringArrayList(SpeechRecognizer.RESULTS_RECOGNITION) ?: arrayListOf()
-            val t = VoiceFix.pickBestCandidate(list, wakeRx)
+            val best = VoiceFix.pickBestCandidate(list, wakeRx)
+            val t = best.ifBlank { lastPartialText.trim() }
+            lastPartialText = ""
             h.post { partial?.invoke(t) }
             handle(t)
         }
 
         override fun onPartialResults(p: Bundle?) {
             val pt = p?.getStringArrayList(SpeechRecognizer.RESULTS_RECOGNITION)?.firstOrNull() ?: return
-            if (pt.isNotBlank()) h.post { partial?.invoke(VoiceFix.normalize(pt)) }
+            if (pt.isNotBlank()) {
+                val norm = VoiceFix.normalize(pt)
+                lastPartialText = norm
+                h.post { partial?.invoke(norm) }
+            }
         }
 
         override fun onRmsChanged(v: Float) {
@@ -523,6 +530,14 @@ class JarvisService : Service(), TextToSpeech.OnInitListener {
         }
 
         override fun onError(e: Int) {
+            val rescued = lastPartialText.trim()
+            lastPartialText = ""
+            if (!busy && rescued.length >= 2 && (e == SpeechRecognizer.ERROR_SPEECH_TIMEOUT || e == SpeechRecognizer.ERROR_NO_MATCH)) {
+                errCount = 0
+                h.post { partial?.invoke(rescued) }
+                handle(rescued)
+                return
+            }
             if (e != 6 && e != 7) {
                 errCount++
                 if (errCount <= 2) note("\u26A0 Mic dikkat ($e), dobara koshish kar raha hoon")
@@ -539,12 +554,12 @@ class JarvisService : Service(), TextToSpeech.OnInitListener {
             }
             if (e == 12 || e == 13) recLang = "en-IN"
             if (keepListening()) {
-                var d = if (e == SpeechRecognizer.ERROR_RECOGNIZER_BUSY) 1100L else 220L
-                if (e == 11 || e == 5 || e == 12 || e == 13) d = minOf(3500L, 750L * maxOf(1, errCount))
-                h.postDelayed({ if (!busy) { commandMode = commandMode && e == 7; listen() } }, d)
+                var d = if (e == SpeechRecognizer.ERROR_RECOGNIZER_BUSY) 450L else 90L
+                if (e == 11 || e == 5 || e == 12 || e == 13) d = minOf(2400L, 450L * maxOf(1, errCount))
+                h.postDelayed({ if (!busy) { commandMode = commandMode && (e == 6 || e == 7); listen() } }, d)
             } else if (e == SpeechRecognizer.ERROR_NETWORK && errCount == 1) {
-                // Retry once offline if network hiccupped during a manual mic tap
-                h.postDelayed({ if (!busy) listen() }, 300L)
+                // Retry once offline immediately if network hiccupped during a manual mic tap
+                h.postDelayed({ if (!busy) listen() }, 140L)
             } else {
                 commandMode = false
                 setMute(false); st(0)
@@ -562,6 +577,7 @@ class JarvisService : Service(), TextToSpeech.OnInitListener {
     private fun listen() {
         if (busy || paused) return
         h.post {
+            lastPartialText = ""
             st(1)
             setMute(true)
             if (::btRouter.isInitialized) btRouter.syncRoute(notify = false)
@@ -579,9 +595,9 @@ class JarvisService : Service(), TextToSpeech.OnInitListener {
                     .putExtra(RecognizerIntent.EXTRA_PARTIAL_RESULTS, true)
                     .putExtra(RecognizerIntent.EXTRA_PREFER_OFFLINE, preferOffline)
                     .putExtra(RecognizerIntent.EXTRA_CALLING_PACKAGE, packageName)
-                    .putExtra(RecognizerIntent.EXTRA_SPEECH_INPUT_COMPLETE_SILENCE_LENGTH_MILLIS, 1500L)
-                    .putExtra(RecognizerIntent.EXTRA_SPEECH_INPUT_POSSIBLY_COMPLETE_SILENCE_LENGTH_MILLIS, 1100L)
-                    .putExtra(RecognizerIntent.EXTRA_SPEECH_INPUT_MINIMUM_LENGTH_MILLIS, 1200L)
+                    .putExtra(RecognizerIntent.EXTRA_SPEECH_INPUT_COMPLETE_SILENCE_LENGTH_MILLIS, 850L)
+                    .putExtra(RecognizerIntent.EXTRA_SPEECH_INPUT_POSSIBLY_COMPLETE_SILENCE_LENGTH_MILLIS, 600L)
+                    .putExtra(RecognizerIntent.EXTRA_SPEECH_INPUT_MINIMUM_LENGTH_MILLIS, 650L)
                     .putExtra(RecognizerIntent.EXTRA_MAX_RESULTS, 5)
                 if (Build.VERSION.SDK_INT >= 33) {
                     intent.putStringArrayListExtra(RecognizerIntent.EXTRA_BIASING_STRINGS, VoiceFix.biasStrings)
@@ -589,7 +605,7 @@ class JarvisService : Service(), TextToSpeech.OnInitListener {
                 sr?.startListening(intent)
             } catch (_: Exception) {
                 killRec()
-                h.postDelayed({ listen() }, 600)
+                h.postDelayed({ listen() }, 320L)
             }
         }
     }
@@ -729,7 +745,7 @@ class JarvisService : Service(), TextToSpeech.OnInitListener {
                         commandMode = true
                         paused = false
                         convoUntil = System.currentTimeMillis() + 30_000L
-                        h.postDelayed({ listen() }, 250L)
+                        h.postDelayed({ listen() }, 120L)
                     }
                 } else {
                     note("Sarvesh: $sayText")

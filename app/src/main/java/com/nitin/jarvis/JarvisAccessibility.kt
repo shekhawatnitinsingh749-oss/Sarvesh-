@@ -160,7 +160,7 @@ class JarvisAccessibility : AccessibilityService() {
         return if (isIgnoredOverlayPackage(pkg, packageName)) "" else pkg
     }
 
-    private fun tapScreenPoint(x: Float, y: Float, holdMs: Long = 95L): Boolean {
+    private fun tapScreenPoint(x: Float, y: Float, holdMs: Long = 70L): Boolean {
         return try {
             val dm = resources.displayMetrics
             val cx = x.coerceIn(1f, (dm.widthPixels - 2).coerceAtLeast(1).toFloat())
@@ -185,7 +185,7 @@ class JarvisAccessibility : AccessibilityService() {
     }
 
     // Dispatches a real touch gesture at Gemini Vision normalized coordinates (0..1000 x 0..1000)
-    fun tapNormalizedPoint(normX: Int, normY: Int, holdMs: Long = 95L): Boolean {
+    fun tapNormalizedPoint(normX: Int, normY: Int, holdMs: Long = 70L): Boolean {
         val nx = normX.coerceIn(5, 995)
         val ny = normY.coerceIn(5, 995)
         val dm = resources.displayMetrics
@@ -196,7 +196,7 @@ class JarvisAccessibility : AccessibilityService() {
         return ok
     }
 
-    private fun tapBounds(node: AccessibilityNodeInfo, holdMs: Long = 95L): Boolean {
+    private fun tapBounds(node: AccessibilityNodeInfo, holdMs: Long = 70L): Boolean {
         return try {
             val rect = Rect()
             node.getBoundsInScreen(rect)
@@ -840,7 +840,7 @@ class JarvisAccessibility : AccessibilityService() {
         return sb.toString().trim()
     }
 
-    fun swipeVertical(swipeUp: Boolean = true, durationMs: Long = 280L): Boolean {
+    fun swipeVertical(swipeUp: Boolean = true, durationMs: Long = 240L): Boolean {
         val dm = resources.displayMetrics
         val w = dm.widthPixels.coerceAtLeast(320).toFloat()
         val h = dm.heightPixels.coerceAtLeast(640).toFloat()
