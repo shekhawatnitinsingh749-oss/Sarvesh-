@@ -911,4 +911,58 @@ class OfflineEngineTest {
         assertTrue(StreakPilot.isBlockedGamePromo("Buy hearts"))
         assertFalse(StreakPilot.matchesSafeLabel("Try Super Duolingo", setOf("start", "continue", "try")))
     }
+
+    @Test
+    fun v2911MatiksTileEquationAndGeminiDiscovery() {
+        // 1. Exact real-device Matiks tile-equation dump from Android 16 v2.9.10 DBG report
+        val matiksLines = listOf(
+            "nitinsinghshekhawat", "1060", "1", "", "1:28", "munirahameedi", "1047", "0",
+            "×", "=", "60", "+", "8", "28", "80", "23", "CLEAR", "4", "20"
+        )
+        val matiksClicks = listOf("×", "=", "60", "+", "8", "28", "80", "23", "CLEAR", "", "4", "20")
+        assertTrue(StreakPilot.isTileEquationScreen(matiksClicks))
+        // Must NOT invent bogus "60 + 8 = 68" when board is a tile-equation puzzle!
+        assertNull(StreakPilot.extractAndSolveMath(matiksLines, matiksClicks))
+        val eqs = StreakPilot.findTileEquations(matiksClicks)
+        assertTrue(eqs.isNotEmpty())
+        assertTrue(eqs.contains(listOf("20", "×", "4", "=", "80")) || eqs.contains(listOf("4", "×", "20", "=", "80")))
+        assertTrue(eqs.contains(listOf("60", "+", "20", "=", "80")))
+        // Prefers non-trivial × equation at index 0
+        assertEquals("×", eqs[0][1])
+        assertEquals("=", eqs[0][3])
+
+        // Normal Matiks MCQ / keypad screens are NOT misclassified as tile-equation boards
+        assertFalse(StreakPilot.isTileEquationScreen(listOf("64", "72", "84", "96")))
+        assertEquals("84", StreakPilot.extractAndSolveMath(listOf("12 × 7 = ?"), listOf("74", "84", "94"))!!.answerText)
+        assertFalse(StreakPilot.isTileEquationScreen(listOf("0", "1", "2", "3", "4", "5", "6", "7", "8", "9", "CLEAR")))
+
+        // 2. GeminiModels Dec-2026 dynamic /v1beta/models ranking & specialized model filtering
+        val sampleModelsJson = """
+            {"models":[
+              {"name":"models/embedding-001","supportedGenerationMethods":["embedContent"]},
+              {"name":"models/gemini-2.5-flash-tts","supportedGenerationMethods":["generateContent"]},
+              {"name":"models/gemini-3.1-flash-image","supportedGenerationMethods":["generateContent"]},
+              {"name":"models/gemini-2.5-flash-lite","supportedGenerationMethods":["generateContent"]},
+              {"name":"models/gemini-3.8-flash","supportedGenerationMethods":["generateContent"]},
+              {"name":"models/gemini-3.5-flash-lite","supportedGenerationMethods":["generateContent"]},
+              {"name":"models/gemini-4-pro-preview","supportedGenerationMethods":["generateContent"]}
+            ]}
+        """.trimIndent()
+        val ranked = GeminiModels.rankDiscoveredModels(sampleModelsJson)
+        assertEquals("gemini-3.5-flash-lite", ranked[0])
+        assertTrue(ranked.contains("gemini-3.8-flash"))
+        assertFalse(ranked.any { it.contains("tts") || it.contains("image") || it.contains("embedding") })
+
+        // 3. Error redaction never leaks API key
+        val fakeKey = "TEST_FAKE_KEY_1234567890"
+        val err = GeminiModels.summarizeApiError(
+            404,
+            """{"error":{"message":"Model models/gemini-2.5-flash not found for key $fakeKey"}}""",
+            fakeKey,
+            "gemini-2.5-flash"
+        )
+        assertTrue(err.startsWith("HTTP 404 (gemini-2.5-flash):"))
+        assertFalse(err.contains(fakeKey))
+        assertTrue(err.contains("[redacted]"))
+    }
 }

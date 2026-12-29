@@ -387,9 +387,11 @@ Bilkul insano ki tarah 1-2 chhote warm vaakya mein react karo aur pyaar se pucho
             .put("contents", JSONArray().put(JSONObject().put("parts", parts)))
             .put("generationConfig", JSONObject().put("maxOutputTokens", 180))
 
-        for (model in listOf("gemini-2.5-flash-lite", "gemini-2.5-flash")) {
-            try {
-                val c = URL("https://generativelanguage.googleapis.com/v1beta/models/$model:generateContent").openConnection() as HttpURLConnection
+        val attempted = HashSet<String>()
+        fun tryVision(model: String): String? {
+            attempted.add(model)
+            return try {
+                val c = URL("${GeminiModels.BASE_URL}/models/$model:generateContent").openConnection() as HttpURLConnection
                 c.requestMethod = "POST"; c.doOutput = true
                 c.connectTimeout = 6000; c.readTimeout = 14000
                 c.setRequestProperty("x-goog-api-key", key)
@@ -401,9 +403,19 @@ Bilkul insano ki tarah 1-2 chhote warm vaakya mein react karo aur pyaar se pucho
                 if (code in 200..299) {
                     val txt = JSONObject(resp).optJSONArray("candidates")?.optJSONObject(0)
                         ?.optJSONObject("content")?.optJSONArray("parts")?.optJSONObject(0)?.optString("text")?.trim().orEmpty()
-                    if (txt.isNotBlank()) return txt
+                    if (txt.isNotBlank()) {
+                        GeminiModels.rememberSuccess(key, model)
+                        return txt
+                    }
                 }
-            } catch (_: Exception) {}
+                null
+            } catch (_: Exception) { null }
+        }
+        for (model in GeminiModels.getCandidates(key).take(3)) {
+            tryVision(model)?.let { return it }
+        }
+        for (model in GeminiModels.discoverModels(key).filter { it !in attempted }.take(2)) {
+            tryVision(model)?.let { return it }
         }
         return null
     }

@@ -199,8 +199,86 @@ object StreakPilot {
         return Match.app(c, appKey)
     }
 
+    private fun normalizeOpToken(raw: String): String = when (raw.trim()) {
+        "+", "＋" -> "+"
+        "-", "−", "–" -> "-"
+        "×", "✕", "✖", "*", "x", "X" -> "×"
+        "÷", "/" -> "÷"
+        else -> ""
+    }
+
+    // Detect Matiks-style tile equation builder boards (e.g. clickable ×, +, =, CLEAR + number tiles)
+    fun isTileEquationScreen(options: List<String>): Boolean {
+        if (options.size < 5) return false
+        var hasEq = false
+        var opCount = 0
+        var numCount = 0
+        for (raw in options) {
+            val t = raw.trim()
+            if (t == "=") hasEq = true
+            else if (normalizeOpToken(t).isNotEmpty()) opCount++
+            else if (t.toIntOrNull() != null && t.length <= 5) numCount++
+        }
+        return hasEq && opCount >= 1 && numCount >= 3
+    }
+
+    // Pure JVM-testable Matiks tile-equation solver: finds valid [a, op, b, "=", c] taps using DISTINCT clickable tiles
+    fun findTileEquations(options: List<String>): List<List<String>> {
+        val eqTok = options.firstOrNull { it.trim() == "=" }?.trim() ?: return emptyList()
+        val ops = ArrayList<Pair<String, String>>() // (canonicalOp, rawLabel)
+        val nums = ArrayList<Pair<Int, String>>()   // (intValue, rawLabel)
+        val seenOps = HashSet<String>()
+        for (raw in options) {
+            val t = raw.trim()
+            if (t.isBlank() || t == "=" || t.equals("clear", true)) continue
+            val canon = normalizeOpToken(t)
+            if (canon.isNotEmpty()) {
+                if (seenOps.add(canon)) ops.add(canon to t)
+            } else {
+                val n = t.toIntOrNull()
+                if (n != null && t.length <= 5) nums.add(n to t)
+            }
+        }
+        if (ops.isEmpty() || nums.size < 3) return emptyList()
+
+        val found = LinkedHashMap<String, Pair<List<String>, Int>>()
+        for (i in nums.indices) {
+            for (j in nums.indices) {
+                if (j == i) continue
+                for (k in nums.indices) {
+                    if (k == i || k == j) continue
+                    val (a, aLbl) = nums[i]
+                    val (b, bLbl) = nums[j]
+                    val (c, cLbl) = nums[k]
+                    for ((canon, opLbl) in ops) {
+                        val valid = when (canon) {
+                            "+" -> a + b == c
+                            "-" -> a - b == c
+                            "×" -> a.toLong() * b.toLong() == c.toLong()
+                            "÷" -> b != 0 && a % b == 0 && a / b == c
+                            else -> false
+                        }
+                        if (valid) {
+                            val seq = listOf(aLbl, opLbl, bLbl, eqTok, cLbl)
+                            val key = seq.joinToString("|")
+                            if (!found.containsKey(key)) {
+                                var score = when (canon) { "×", "÷" -> 20; else -> 10 }
+                                if ((canon == "×" || canon == "÷") && (a == 1 || b == 1)) score -= 12
+                                if ((canon == "+" || canon == "-") && (a == 0 || b == 0)) score -= 12
+                                found[key] = seq to score
+                            }
+                        }
+                    }
+                }
+            }
+        }
+        return found.values.sortedByDescending { it.second }.map { it.first }
+    }
+
     // Pure JVM-testable math solver for Matiks-style arithmetic, split-node, missing operand, PEMDAS, %, fraction compare & word math
-    fun extractAndSolveMath(lines: List<String>): MathSolveResult? {
+    fun extractAndSolveMath(lines: List<String>, options: List<String> = emptyList()): MathSolveResult? {
+        // Never stitch random tile labels (like "60", "+", "8") on a tile-equation board!
+        if (options.isNotEmpty() && isTileEquationScreen(options)) return null
         val candidates = ArrayList<String>()
         for (raw in lines) {
             val cleaned = raw.trim().replace("−", "-").replace("–", "-").replace("✕", "×").replace("✖", "×")
@@ -600,9 +678,16 @@ object StreakPilot {
                     }
                 }
 
-                // 3. Offline math solver (Matiks, Duolingo Math, or any open math quiz!) — real gesture taps + keypad!
-                if (autoMath && (activeKey == "matiks" || activeKey == "duolingo" || activeKey == "current" || low.contains("matiks"))) {
-                    val solved = extractAndSolveMath(lines)
+                // 3. Offline math solver (Matiks MCQ/keypad, Duolingo Math, or any open math quiz!)
+                val apiKey = (prefs.getString("key", "") ?: "").filter { !it.isWhitespace() }
+                val aiCooldownLeftSec = ((aiCooldownUntilMs - now) / 1000L).coerceAtLeast(0L)
+                val canUseAi = NetworkUtils.brainMode(appCtx) != NetworkUtils.MODE_OFFLINE &&
+                    NetworkUtils.isOnline(appCtx) && apiKey.isNotBlank() &&
+                    now >= aiCooldownUntilMs
+                val isTileEq = isTileEquationScreen(options)
+
+                if (autoMath && !isTileEq && (activeKey == "matiks" || activeKey == "duolingo" || activeKey == "current" || low.contains("matiks"))) {
+                    val solved = extractAndSolveMath(lines, options)
                     if (solved != null && (isForce || solved.expression != lastSolvedExpr || now - lastSolvedAt > 1400L)) {
                         lastSolvedExpr = solved.expression
                         lastSolvedAt = now
@@ -612,7 +697,7 @@ object StreakPilot {
                             statusText = "#$playedCount: ${solved.expression} = ${solved.answerText} (tap)"
                             FloatingSidebarService.refreshState()
                             h.postDelayed({
-                                acc.clickSafeButtonFiltered(setOf("check", "next", "continue", "जाँचें"), targetPkgs, ::isBlockedGamePromo, preferGesture = true)
+                                acc.clickSafeButtonFiltered(setOf("check", "next", "continue", "जाँचें", "जांचें"), targetPkgs, ::isBlockedGamePromo, preferGesture = true)
                             }, 320L)
                             h.postDelayed(this, 650L)
                             return
@@ -636,6 +721,20 @@ object StreakPilot {
                     }
                 }
 
+                // 3b. Matiks Tile-Equation board solver (taps [a, op, b, "=", c] when unique OR when AI is offline/in cooldown!)
+                if (autoMath && isTileEq && (isForce || screenSig != lastSucceededSig)) {
+                    val eqs = findTileEquations(options)
+                    if (eqs.size == 1 || (!canUseAi && eqs.isNotEmpty())) {
+                        val seq = eqs[0]
+                        lastSucceededSig = screenSig
+                        statusText = "Tile eq: ${seq.joinToString(" ")}"
+                        FloatingSidebarService.refreshState()
+                        executeTapSequence(acc, ScreenQa.GameMove("tap", seq, reason = "tile_eq"), screenSig, targetPkgs)
+                        h.postDelayed(this, 1750L)
+                        return
+                    }
+                }
+
                 // 4. Offline Duolingo / vocab MCQ solver (works without API key & even when clickables miss nested photo-card text!)
                 if ((activeKey == "duolingo" || activeKey == "current") && lines.size >= 2 && (isForce || screenSig != lastSucceededSig)) {
                     val quizAns = ScreenQa.solveOfflineQuiz(lines, options)
@@ -652,18 +751,13 @@ object StreakPilot {
                     }
                 }
 
-                // 5. Online Gemini + Vision Auto-Player (plays Duolingo word-bank/MCQ/typing, Matiks & Canvas games via tap_xy!)
-                val apiKey = (prefs.getString("key", "") ?: "").filter { !it.isWhitespace() }
-                val aiCooldownLeftSec = ((aiCooldownUntilMs - now) / 1000L).coerceAtLeast(0L)
-                val canUseAi = NetworkUtils.brainMode(appCtx) != NetworkUtils.MODE_OFFLINE &&
-                    NetworkUtils.isOnline(appCtx) && apiKey.isNotBlank() &&
-                    now >= aiCooldownUntilMs
+                // 5. Online Gemini + Vision Auto-Player (plays Duolingo word-bank/MCQ/typing, Matiks tile/MCQ & Canvas games via tap_xy!)
                 val retryCoolOk = isForce ||
                     (screenSig != lastScreenSig && now - lastAiMoveAt > 1200L) ||
                     (screenSig != lastSucceededSig && now - lastAiMoveAt > 2800L) ||
                     (now - lastAiMoveAt > 6500L)
                 val failCount = failedSigCounts[screenSig] ?: 0
-                val needScreenshot = Build.VERSION.SDK_INT >= 30 && (lines.size <= 6 || options.size <= 2 || failCount > 0 || isForce)
+                val needScreenshot = Build.VERSION.SDK_INT >= 30 && (isTileEq || lines.size <= 6 || options.size <= 2 || failCount > 0 || isForce)
                 val canQueryScreen = lines.size >= 2 || options.isNotEmpty() || dump.hasEditable || needScreenshot
 
                 if (canUseAi && retryCoolOk && canQueryScreen) {
@@ -688,13 +782,25 @@ object StreakPilot {
                                 if (!isActive) return@post
                                 if (move == null) {
                                     lastMoveError = ScreenQa.lastGameAiError
-                                    if (ScreenQa.lastGameAiHttpCode == 429) {
-                                        ai429Count = (ai429Count + 1).coerceAtMost(3)
-                                        val waitMs = minOf(90_000L, 30_000L * ai429Count)
-                                        aiCooldownUntilMs = System.currentTimeMillis() + waitMs
-                                        statusText = "AI 429 (wait ${waitMs / 1000L}s) → offline"
-                                    } else {
-                                        statusText = "AI err: ${ScreenQa.lastGameAiError.take(36)}"
+                                    val code = ScreenQa.lastGameAiHttpCode
+                                    when (code) {
+                                        429 -> {
+                                            ai429Count = (ai429Count + 1).coerceAtMost(3)
+                                            val waitMs = minOf(90_000L, 30_000L * ai429Count)
+                                            aiCooldownUntilMs = System.currentTimeMillis() + waitMs
+                                            statusText = "AI 429 (wait ${waitMs / 1000L}s) → offline"
+                                        }
+                                        404 -> {
+                                            aiCooldownUntilMs = System.currentTimeMillis() + 45_000L
+                                            statusText = "AI 404 (wait 45s) → offline"
+                                        }
+                                        400, 401, 403 -> {
+                                            aiCooldownUntilMs = System.currentTimeMillis() + 60_000L
+                                            statusText = "AI $code key err → offline"
+                                        }
+                                        else -> {
+                                            statusText = "AI err: ${ScreenQa.lastGameAiError.take(36)}"
+                                        }
                                     }
                                     FloatingSidebarService.refreshState()
                                     return@post

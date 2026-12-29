@@ -425,12 +425,14 @@ Sirf JSON return karo: {"say":"seedha 1-2 line ka jawab","detail":"poora explana
             .put("systemInstruction", JSONObject().put("parts", JSONArray().put(JSONObject().put("text", sys))))
             .put("contents", JSONArray().put(JSONObject().put("parts", parts)))
 
-        for (model in listOf("gemini-2.5-flash-lite", "gemini-2.5-flash", "gemini-flash-latest")) {
-            try {
+        val attempted = HashSet<String>()
+        fun tryModelOnline(model: String): ScreenQaResult? {
+            attempted.add(model)
+            return try {
                 val gc = JSONObject().put("responseMimeType", "application/json").put("maxOutputTokens", 480)
-                if (model.startsWith("gemini-2.5-flash")) gc.put("thinkingConfig", JSONObject().put("thinkingBudget", 0))
+                GeminiModels.applyThinkingConfig(gc, model)
                 val body = JSONObject(bodyBase.toString()).put("generationConfig", gc)
-                val conn = URL("https://generativelanguage.googleapis.com/v1beta/models/$model:generateContent")
+                val conn = URL("${GeminiModels.BASE_URL}/models/$model:generateContent")
                     .openConnection() as HttpURLConnection
                 conn.requestMethod = "POST"; conn.doOutput = true
                 conn.connectTimeout = 5000; conn.readTimeout = 11000
@@ -449,10 +451,21 @@ Sirf JSON return karo: {"say":"seedha 1-2 line ka jawab","detail":"poora explana
                         val say = obj.optString("say").trim()
                         val det = obj.optString("detail").trim()
                         val tap = obj.optString("tap").trim()
-                        if (say.isNotBlank()) return ScreenQaResult(say, det, tap)
+                        if (say.isNotBlank()) {
+                            GeminiModels.rememberSuccess(key, model)
+                            return ScreenQaResult(say, det, tap)
+                        }
                     }
                 }
-            } catch (_: Exception) {}
+                null
+            } catch (_: Exception) { null }
+        }
+
+        for (model in GeminiModels.getCandidates(key).take(3)) {
+            tryModelOnline(model)?.let { return it }
+        }
+        for (model in GeminiModels.discoverModels(key).filter { it !in attempted }.take(2)) {
+            tryModelOnline(model)?.let { return it }
         }
         return null
     }
@@ -524,6 +537,7 @@ Choose the SINGLE NEXT SAFE MOVE to play and advance the game accurately.
 Rules:
 - NEVER tap Buy, Super, Max, Free Trial, Upgrade, Shop, Subscribe, Watch Ad, Pay, UPI, Premium, or Delete.
 - If it is a listening or speaking exercise ("listen", "speak this"), return {"action":"tap","targets":["Can't listen now"]} or "Can't speak now".
+- If the screen is a tile-based equation builder (shows CLEAR + operator tiles like +, -, ×, ÷, = + number tiles, common in Matiks), inspect the screenshot for any pre-filled slots, then return {"action":"tap","targets":["tile1","tile2",...]} in exact tap order to complete a valid equation (e.g. ["20","×","4","=","80"]). Do NOT tap CLEAR unless wrong tiles are already selected.
 - If there is a word-bank sentence translation, return {"action":"tap","targets":["word1","word2",...]} in EXACT order matching clickable options verbatim.
 - If it is a multiple choice / math / pair match with a readable clickable label, return {"action":"tap","targets":["exact option text"]}.
 - If an answer is already selected and CHECK / CONTINUE / NEXT / START is ready, return {"action":"tap","targets":["CHECK"]} or ["CONTINUE"] or ["START"].
@@ -549,13 +563,18 @@ ${options.take(40).joinToString(" | ")}"""
 
         var lastErr = "No Gemini response"
         var lastCode = 0
+        var saw404 = false
+        var hardStop = false
+        val attempted = HashSet<String>()
         lastGameAiHttpCode = 0
-        for (model in listOf("gemini-2.5-flash-lite", "gemini-2.5-flash")) {
-            try {
+
+        fun tryModelMove(model: String): GameMove? {
+            attempted.add(model)
+            return try {
                 val gc = JSONObject().put("responseMimeType", "application/json").put("maxOutputTokens", 420)
-                if (model.startsWith("gemini-2.5-flash")) gc.put("thinkingConfig", JSONObject().put("thinkingBudget", 0))
+                GeminiModels.applyThinkingConfig(gc, model)
                 val body = JSONObject(bodyBase.toString()).put("generationConfig", gc)
-                val conn = URL("https://generativelanguage.googleapis.com/v1beta/models/$model:generateContent")
+                val conn = URL("${GeminiModels.BASE_URL}/models/$model:generateContent")
                     .openConnection() as HttpURLConnection
                 conn.requestMethod = "POST"; conn.doOutput = true
                 conn.connectTimeout = 4500; conn.readTimeout = 10000
@@ -571,6 +590,7 @@ ${options.take(40).joinToString(" | ")}"""
                         ?.optJSONObject("content")?.optJSONArray("parts")?.optJSONObject(0)?.optString("text")?.trim().orEmpty()
                     val parsed = parseGameMoveJson(txt)
                     if (parsed != null) {
+                        GeminiModels.rememberSuccess(key, model)
                         lastGameAiHttpCode = code
                         lastGameAiModel = model
                         lastGameAiError = "OK ($model)"
@@ -578,25 +598,31 @@ ${options.take(40).joinToString(" | ")}"""
                     }
                     lastErr = "Bad JSON ($model)"
                 } else {
-                    val apiMsg = try {
-                        JSONObject(resp).optJSONObject("error")?.optString("message").orEmpty()
-                            .replace(key, "[redacted]")
-                            .replace(Regex("\\s+"), " ")
-                            .trim()
-                            .take(55)
-                    } catch (_: Exception) { "" }
-                    lastErr = when (code) {
-                        400 -> if (apiMsg.isNotBlank()) "HTTP 400: $apiMsg" else "HTTP 400 (API key/req invalid)"
-                        403 -> if (apiMsg.isNotBlank()) "HTTP 403: $apiMsg" else "HTTP 403 (API key restricted)"
-                        404 -> "HTTP 404 ($model unavailable)"
-                        429 -> if (apiMsg.isNotBlank()) "HTTP 429: $apiMsg" else "HTTP 429 (quota/rate limit)"
-                        else -> if (apiMsg.isNotBlank()) "HTTP $code: $apiMsg" else "HTTP $code ($model)"
-                    }
-                    if (code == 400 || code == 403) break
-                    if (code == 429 && (apiMsg.contains("limit: 0", ignoreCase = true) || apiMsg.contains("billing", ignoreCase = true))) break
+                    lastErr = GeminiModels.summarizeApiError(code, resp, key, model)
+                    if (code == 404) saw404 = true
+                    if (code == 400 || code == 401 || code == 403) hardStop = true
+                    if (code == 429 && (lastErr.contains("limit: 0", ignoreCase = true) || lastErr.contains("billing", ignoreCase = true))) hardStop = true
                 }
+                null
             } catch (e: Exception) {
                 lastErr = "Net err: ${(e.message ?: e.javaClass.simpleName).take(32)}"
+                null
+            }
+        }
+
+        for (model in GeminiModels.getCandidates(key).take(3)) {
+            tryModelMove(model)?.let { return it }
+            if (hardStop) break
+        }
+        if (!hardStop && saw404) {
+            val fresh = GeminiModels.discoverModels(key).filter { it !in attempted }
+            if (fresh.isNotEmpty()) {
+                for (model in fresh.take(2)) {
+                    tryModelMove(model)?.let { return it }
+                    if (hardStop) break
+                }
+            } else if (GeminiModels.lastDiscoveryError.isNotBlank()) {
+                lastErr = GeminiModels.lastDiscoveryError
             }
         }
         lastGameAiHttpCode = lastCode

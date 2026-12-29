@@ -8,9 +8,7 @@ import java.net.HttpURLConnection
 import java.net.URL
 
 object Brain {
-    // Sabse tez (lite) pehle. Ek chale nahi to agla try hota hai.
-    private val models = listOf("gemini-2.5-flash-lite", "gemini-2.5-flash", "gemini-flash-latest", "gemini-flash-lite-latest")
-    private const val BASE = "https://generativelanguage.googleapis.com/v1beta"
+    private const val BASE = GeminiModels.BASE_URL
 
     // Lamba jawab poora screen par dikhta hai, par bolne mein sirf shuru ke 1-2 vaakya
     fun spoken(s: String): String {
@@ -201,17 +199,21 @@ Samay: ${java.util.Date()}$memLine"""
         val contents = JSONArray(); items.forEach { contents.put(it) }
 
         val errs = StringBuilder()
-        for (m in models) {
-            val first = m == models[0]
+        var saw404 = false
+        val attempted = HashSet<String>()
+        var authFailed = false
+
+        fun tryModelChat(m: String, first: Boolean): JSONObject? {
+            attempted.add(m)
             for (attempt in 0..1) {
                 try {
                     val gc = JSONObject().put("responseMimeType", "application/json").put("maxOutputTokens", 3072)
-                    if (m.startsWith("gemini-2.5-flash")) gc.put("thinkingConfig", JSONObject().put("thinkingBudget", 0))
+                    GeminiModels.applyThinkingConfig(gc, m)
                     val body = JSONObject()
                         .put("systemInstruction", JSONObject().put("parts", JSONArray().put(JSONObject().put("text", sys))))
                         .put("contents", contents)
                         .put("generationConfig", gc)
-                    val c = URL("$BASE/models/$m:generateContent").openConnection() as HttpURLConnection
+                    val c = URL("${GeminiModels.BASE_URL}/models/$m:generateContent").openConnection() as HttpURLConnection
                     c.requestMethod = "POST"; c.doOutput = true
                     c.connectTimeout = if (first) 3500 else 5000
                     c.readTimeout = if (first) 7000 else 13000
@@ -219,31 +221,45 @@ Samay: ${java.util.Date()}$memLine"""
                     c.setRequestProperty("content-type", "application/json")
                     c.outputStream.use { it.write(body.toString().toByteArray()) }
                     val code = c.responseCode
-                    val resp = (if (code < 300) c.inputStream else c.errorStream).bufferedReader().readText()
+                    val resp = (if (code < 300) c.inputStream else c.errorStream)?.bufferedReader()?.readText().orEmpty()
+                    c.disconnect()
                     if (code < 300) {
                         val txt = JSONObject(resp).optJSONArray("candidates")?.optJSONObject(0)
                             ?.optJSONObject("content")?.optJSONArray("parts")?.optJSONObject(0)?.optString("text") ?: ""
                         if (txt.isBlank()) { errs.append("$m: khali jawab; "); break }
+                        GeminiModels.rememberSuccess(key, m)
                         val s = txt.indexOf('{'); val e = txt.lastIndexOf('}')
                         val out = if (s >= 0 && e > s) JSONObject(txt.substring(s, e + 1)) else JSONObject().put("say", txt)
                         return out.put("ok", true).put("source", "gemini")
                     }
-                    errs.append("$m: $code ")
-                    if (code == 401 || code == 403) {
-                        err((errs.toString() + resp.take(120)).replace(key, "[KEY]"))
-                        return JSONObject().put("say", "API key galat lag rahi hai — offline commands phir bhi chal rahe hain.").put("ok", false)
+                    errs.append(GeminiModels.summarizeApiError(code, resp, key, m)).append("; ")
+                    if (code == 404) saw404 = true
+                    if (code == 400 || code == 401 || code == 403) {
+                        authFailed = true
+                        err(errs.toString().replace(key, "[KEY]").take(300))
+                        return JSONObject().put("say", "API key galat ya restricted lag rahi hai — offline commands phir bhi chal rahe hain.").put("ok", false)
                     }
                     if (code == 503 || code == 429) {
                         if (attempt == 0 && !first) { Thread.sleep(800); continue }
-                    } else {
-                        errs.append(resp.take(80).replace("\n", " ") + " ")
                     }
-                    errs.append("; ")
                     break
                 } catch (e: Exception) {
                     errs.append("$m: ${e.javaClass.simpleName}; ")
                     break
                 }
+            }
+            return null
+        }
+
+        val cands = GeminiModels.getCandidates(key).take(4)
+        for ((idx, m) in cands.withIndex()) {
+            tryModelChat(m, idx == 0)?.let { return it }
+            if (authFailed) break
+        }
+        if (!authFailed && saw404) {
+            for (m in GeminiModels.discoverModels(key).filter { it !in attempted }.take(2)) {
+                tryModelChat(m, false)?.let { return it }
+                if (authFailed) break
             }
         }
         err(errs.toString().replace(key, "[KEY]").take(300))
