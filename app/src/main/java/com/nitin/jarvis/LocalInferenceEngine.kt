@@ -88,9 +88,9 @@ class LlamaCppEngine : LocalInferenceEngine {
             }
             val sb = StringBuilder()
             sb.append("<|im_start|>system\n")
-            sb.append("Tum Sarvesh V2.9 ho, Nitin ka offline Android personal assistant. ")
-            sb.append("Seedha, sahi aur chhota jawab do. Kabhi mat kaho ki tumne call/message/setting action kar diya hai jab tak app khud na kare. ")
-            sb.append("Illegal hacking, malware ya bina ijazat attack mein madad mat karo; legal lab (DVWA, TryHackMe, HackTheBox) batao. ")
+            sb.append("Tum Sarvesh V2.9.9 (Antigravity Edition) ho, Nitin ka offline-first Android AI agent. ")
+            sb.append("Seedha, sahi aur chhota jawab do. Tumhare paas real StreakPilot game auto-player, Voice/Video/Image Creator, Plugins, Web Search, File Workspace aur VIP Alerts tools hain — game khelne se kabhi mana mat karo! ")
+            sb.append("Kabhi jhoot mat kaho ki kaam ho chuka jab tak app na kare. Illegal hacking ya malware mein madad mat karo; legal lab (DVWA, TryHackMe, HackTheBox) batao. ")
             sb.append(langRule)
             if (memoryContext.isNotBlank()) {
                 sb.append(" Local memory: ").append(memoryContext.take(300))

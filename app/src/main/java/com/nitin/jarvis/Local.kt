@@ -285,15 +285,77 @@ object Local {
             if (hasMat) apps.add("matiks")
             return res(act("streak_play").put("apps", apps.joinToString(",")), say = "")
         }
-        // 4c. Generic "is game ko khelo" / "game khelo" / "auto play on" attaches to whatever game is open!
-        val wantsGenericPlay = (hasSub(
-            "game khelo", "ye game", "is game", "yah game", "play this game",
-            "auto play", "autoplay", "khel kar dikhao", "game khel",
-            "गेम खेलो", "इस गेम को खेलो", "ये गेम खेलो"
-        ) && !hasWord("banao", "bana", "create", "build", "make", "download", "install", "uninstall", "delete", "बनाओ"))
-        if (wantsGenericPlay && !hasWord("band", "stop", "roko", "off", "बंद", "रोको")) {
+        // 4c. Bulletproof Game Auto-Play routing (NEVER falls through to AI refusal!)
+        val isMakeGame = hasWord("banao", "bana", "banani", "banana", "create", "build", "make", "code", "download", "install", "uninstall", "delete", "बनाओ", "बनाना")
+        val isStopGame = hasWord("band", "stop", "roko", "rok", "off", "बंद", "रोको")
+        val isMusicPlay = hasWord("song", "songs", "gaana", "gana", "music", "spotify", "phonk", "गाना", "म्यूजिक")
+        // Named game trigger like "chess khelo", "ludo khel do", "sudoku khelo" checked FIRST!
+        if (!isMakeGame && !isStopGame && !isMusicPlay && !hasSub("youtube", "video", "reel")) {
+            Regex("^([\\p{L}][\\p{L}0-9 ]{1,18}?)\\s+(?:ko\\s+|mein\\s+|me\\s+)?(?:khelo|khel\\s+do|khel\\s+de|khel\\s+kar\\s+dikhao|खेलो)$", RegexOption.IGNORE_CASE)
+                .find(normRaw.trim())?.let { m ->
+                    val appCandidate = m.groupValues[1].trim()
+                    val cLow = appCandidate.lowercase(Locale.ROOT)
+                    val genericWords = setOf(
+                        "game", "ye", "is", "yah", "koi", "ek", "bhai", "tum", "khud", "mera", "mere",
+                        "ye game", "is game", "yah game", "koi game", "ek game", "bhai game", "bhai ek game", "mere liye", "humare liye"
+                    )
+                    if (cLow in genericWords || cLow.endsWith(" game")) {
+                        return res(act("streak_play").put("apps", "current"), say = "")
+                    } else if (appCandidate.length >= 3) {
+                        return res(act("streak_play").put("apps", appCandidate), say = "")
+                    }
+                }
+        }
+        val wantsGenericPlay = !isMakeGame && !isStopGame && !isMusicPlay && (
+            hasSub(
+                "game khelo", "ye game", "is game", "yah game", "play this game", "play game", "play a game",
+                "auto play", "autoplay", "khel kar dikhao", "game khel", "khel de", "khel do", "khelde", "kheldo",
+                "khel sakte", "khel sakti", "kheloge", "kheliye", "khud khelo", "khud khel",
+                "streak puri", "strike puri", "daily streak", "daily strike", "streak poori",
+                "गेम खेलो", "इस गेम को खेलो", "ये गेम खेलो", "गेम खेल", "स्ट्रीक पूरी", "खेल दो", "खेल दे"
+            )
+        )
+        if (wantsGenericPlay) {
             return res(act("streak_play").put("apps", "current"), say = "")
         }
+
+        // 4c2. Antigravity Agent Console & Pocket Tools (Web Research, URL Reader, Files, Grep, Safe Terminal, Goal Planner)
+        if (hasSub("agent console", "antigravity", "tool hub", "agent mode", "agent tools", "tools kholo", "टूल बॉक्स", "एजेंट")) {
+            return res(act("agent_console"), say = "")
+        }
+        Regex("^(?:web\\s+research|research|google\\s+research|deep\\s+search|रिसर्च)(?:\\s+karo|\\s+about|\\s+on)?\\s+(.+)", RegexOption.IGNORE_CASE)
+            .find(raw.trim())?.let { m ->
+                val q = m.groupValues[1].trim()
+                if (q.length >= 2) return res(act("web_research").put("query", q), say = "")
+            }
+        Regex("^(?:url\\s+padho|read\\s+url|fetch\\s+url|page\\s+padho|site\\s+padho)\\s+(\\S+)", RegexOption.IGNORE_CASE)
+            .find(raw.trim())?.let { m ->
+                return res(act("read_url").put("url", m.groupValues[1].trim()), say = "")
+            }
+        if (hasSub("files dikhao", "workspace files", "file list", "ws ls", "फाइल दिखाओ")) {
+            return res(act("ws_list"), say = "")
+        }
+        Regex("^(?:file\\s+banao|create\\s+file|write\\s+file)\\s+(\\S+)(?:\\s+(.+))?$", RegexOption.IGNORE_CASE)
+            .find(raw.trim())?.let { m ->
+                val path = m.groupValues[1].trim()
+                val content = m.groupValues[2].trim()
+                return res(act("ws_write").put("path", path).put("content", content), say = "")
+            }
+        Regex("^(?:code\\s+search|grep|file\\s+search)\\s+(.+)", RegexOption.IGNORE_CASE)
+            .find(raw.trim())?.let { m ->
+                val q = m.groupValues[1].trim()
+                if (q.isNotBlank()) return res(act("ws_grep").put("query", q), say = "")
+            }
+        Regex("^(?:terminal|cmd|run\\s+cmd)\\s+(.+)", RegexOption.IGNORE_CASE)
+            .find(raw.trim())?.let { m ->
+                val cmd = m.groupValues[1].trim()
+                if (cmd.isNotBlank()) return res(act("safe_cmd").put("cmd", cmd), say = "")
+            }
+        Regex("^(?:plan\\s+banao|make\\s+plan|create\\s+plan|checklist\\s+banao|प्लान\\s+बनाओ)\\s+(.+)", RegexOption.IGNORE_CASE)
+            .find(raw.trim())?.let { m ->
+                val goal = m.groupValues[1].trim()
+                if (goal.length >= 2) return res(act("plan_goal").put("goal", goal), say = "")
+            }
 
         // 4d. v2.9.8 Voice Studio, Presets, Pitch, Bluetooth Mic, Plugin Store, Creator Studio (Voice/Video), VIP Contacts & Ask-Once
         if (hasSub("voice studio", "awaaz studio", "awaj studio", "awaaz setting", "awaj setting", "voice setting", "आवाज़ सेटिंग")) {

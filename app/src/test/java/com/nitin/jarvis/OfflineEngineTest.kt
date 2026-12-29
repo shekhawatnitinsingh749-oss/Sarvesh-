@@ -806,5 +806,69 @@ class OfflineEngineTest {
         assertEquals("Mummy", vipCall.getJSONArray("actions").getJSONObject(0).getString("target"))
         assertNull(VipAlerts.pending)
     }
-}
 
+    @Test
+    fun v299AntigravityToolsAndNeverRefuseGames() {
+        Pending.draft = null
+        Pending.action = null
+        VipAlerts.pending = null
+        ContextTracker.clear()
+
+        // 1. Bulletproof game play phrases MUST route to streak_play (NEVER fall through to AI refusal!)
+        val gp1 = Local.parse("bhai ek game khel de", "hinglish")!!
+        assertEquals("streak_play", gp1.getJSONArray("actions").getJSONObject(0).getString("type"))
+        assertEquals("current", gp1.getJSONArray("actions").getJSONObject(0).getString("apps"))
+
+        val gp2 = Local.parse("kya tum game khel sakte ho", "hinglish")!!
+        assertEquals("streak_play", gp2.getJSONArray("actions").getJSONObject(0).getString("type"))
+
+        val gp3 = Local.parse("mera streak puri karo", "hinglish")!!
+        assertEquals("streak_play", gp3.getJSONArray("actions").getJSONObject(0).getString("type"))
+
+        val gp4 = Local.parse("chess khelo", "hinglish")!!
+        val gp4Act = gp4.getJSONArray("actions").getJSONObject(0)
+        assertEquals("streak_play", gp4Act.getString("type"))
+        assertEquals("chess", gp4Act.getString("apps"))
+
+        val gp5 = Local.parse("ludo khel do", "hinglish")!!
+        assertEquals("streak_play", gp5.getJSONArray("actions").getJSONObject(0).getString("type"))
+        assertEquals("ludo", gp5.getJSONArray("actions").getJSONObject(0).getString("apps"))
+
+        // Building a game must still route to AI handoff, NOT streak_play!
+        val gm = Local.parse("claude se game banao", "hinglish")!!
+        assertEquals("ai_handoff", gm.getJSONArray("actions").getJSONObject(0).getString("type"))
+
+        // 2. AgentTools pure helpers: safe filenames, HTTPS SSRF guard, HTML strip, grep & planner
+        assertEquals("index.html", AgentTools.safeFileName("../../etc/index.html"))
+        assertEquals("note.txt", AgentTools.safeFileName("..."))
+        assertTrue(AgentTools.isSafeHttpsUrl("https://kotlinlang.org/docs"))
+        assertFalse(AgentTools.isSafeHttpsUrl("http://example.com"))
+        assertFalse(AgentTools.isSafeHttpsUrl("https://localhost:8080/secret"))
+        assertFalse(AgentTools.isSafeHttpsUrl("https://192.168.1.1/admin"))
+
+        val (title, body) = AgentTools.stripHtml("<html><head><title>Sarvesh</title><style>body{}</style></head><body><h1>Hello</h1><script>evil()</script><p>World &amp; AI</p></body></html>")
+        assertEquals("Sarvesh", title)
+        assertTrue(body.contains("Hello World & AI"))
+        assertFalse(body.contains("evil"))
+
+        val grepHits = AgentTools.grepLines(mapOf("a.kt" to "fun play()\nval x = 1\n", "b.kt" to "class Game"), "play")
+        assertEquals(1, grepHits.size)
+        assertTrue(grepHits[0].startsWith("a.kt:1:"))
+
+        val plan = AgentTools.buildPlanSteps("Build a quiz game")
+        assertEquals(5, plan.size)
+        assertEquals("running", plan[0].status)
+
+        // 3. Antigravity voice commands
+        assertEquals("agent_console", Local.parse("agent console kholo", "hinglish")!!.getJSONArray("actions").getJSONObject(0).getString("type"))
+        assertEquals("web_research", Local.parse("web research Kotlin coroutines", "en")!!.getJSONArray("actions").getJSONObject(0).getString("type"))
+        assertEquals("read_url", Local.parse("url padho https://kotlinlang.org", "hinglish")!!.getJSONArray("actions").getJSONObject(0).getString("type"))
+        assertEquals("ws_list", Local.parse("files dikhao", "hinglish")!!.getJSONArray("actions").getJSONObject(0).getString("type"))
+        val fw = Local.parse("file banao app.html <h1>Hi</h1>", "hinglish")!!.getJSONArray("actions").getJSONObject(0)
+        assertEquals("ws_write", fw.getString("type"))
+        assertEquals("app.html", fw.getString("path"))
+        assertEquals("ws_grep", Local.parse("code search StreakPilot", "en")!!.getJSONArray("actions").getJSONObject(0).getString("type"))
+        assertEquals("safe_cmd", Local.parse("terminal ls", "en")!!.getJSONArray("actions").getJSONObject(0).getString("type"))
+        assertEquals("plan_goal", Local.parse("plan banao Learn Python in 30 days", "hinglish")!!.getJSONArray("actions").getJSONObject(0).getString("type"))
+    }
+}

@@ -57,33 +57,31 @@ object OfflineKnowledge {
         // Identity
         if (containsAnyWord(t, "tum kaun ho", "who are you", "apna naam", "tumhara naam", "your name", "kaun ho", "what are you", "version kya", "konsa version")) {
             return if (hi) {
-                "मैं सर्वेश V2.9 हूँ, आपका ऑफलाइन-फर्स्ट पर्सनल एंड्रॉइड असिस्टेंट।" to
-                    "मैं बिना API की के भी काम करता हूँ: टॉर्च, कॉल, SMS, व्हाट्सएप, अलार्म, टाइमर, कैलकुलेटर, नोट्स, शेड्यूल्ड टास्क, कोडिंग/एथिकल हैकिंग नोट्स और वैकल्पिक लोकल GGUF AI (Qwen2.5 1.5B)।"
+                "मैं सर्वेश V2.9.9 (Antigravity Edition) हूँ, आपका पर्सनल AI एजेंट और ऑफलाइन असिस्टेंट।" to
+                    "मेरे पास सभी असली टूल्स हैं: StreakPilot गेम ऑटो-प्लेयर (Duolingo, Matiks या कोई भी गेम), Agent Console (Web Search, URL Reader, File Workspace, Grep, Terminal, Planner), Creator Studio (Voice WAV, Video MP4, Image), Plugins, Bluetooth Mic, VIP लॉकस्क्रीन अलर्ट और Anti-Theft Guard!"
             } else if (en) {
-                "I am Sarvesh V2.9, your offline-first personal Android assistant." to
-                    "I work without an API key for device commands, calls, SMS/WhatsApp, alarms, timers, math, unit conversion, notes, repeating schedules, offline coding/cybersecurity guides, and optional on-device GGUF AI (Qwen2.5 1.5B)."
+                "I am Sarvesh V2.9.9 (Antigravity Edition), your offline-first Android AI agent." to
+                    "I come with real agent tools: StreakPilot game auto-player (Duolingo, Matiks, or any open game), Agent Console (Web Search, URL Reader, File Workspace, Grep, Safe Terminal, Goal Planner), Creator Studio (Voice WAV, Video MP4, Image), Plugins, Bluetooth Mic routing, VIP lockscreen alerts, and Anti-Theft Guard."
             } else {
-                "Main Sarvesh V2.9 hoon, tumhara offline-first personal Android assistant." to
-                    "Bina API key ke bhi main torch, call, SMS/WhatsApp, alarm, timer, calculator, unit converter, notes, repeating tasks, coding/ethical hacking guides aur optional on-device GGUF AI (Qwen2.5 1.5B) chala sakta hoon."
+                "Main Sarvesh V2.9.9 (Antigravity Edition) hoon, tumhara personal AI agent!" to
+                    "Mere paas saare real tools hain: StreakPilot Game Auto-Player (Duolingo, Matiks ya koi bhi game), Agent Console (Web Search, URL Reader, Files, Code Grep, Safe Terminal, Goal Planner), Creator Studio (Voice WAV, Video MP4, Image), Plugins, Bluetooth Mic, VIP Lockscreen Alerts aur Anti-Theft Guard!"
             }
         }
 
         // Help / Commands list
         if (containsAnyWord(t, "help", "commands", "command list", "kya kar sakte", "madad", "features", "offline mode", "मदद", "कमांड")) {
-            val say = if (hi) "मैं ऑफलाइन भी बहुत सारे काम कर सकता हूँ। पूरी लिस्ट स्क्रीन पर है।"
-                else if (en) "I can do many tasks offline. The full list is on screen."
-                else "Main offline bhi bahut se kaam kar sakta hoon. Poori list screen par hai."
+            val say = if (hi) "मैं सर्वेश V2.9.9 हूँ — गेम ऑटो-प्ले, एजेंट टूल्स, वॉइस/वीडियो/इमेज, प्लगइन और सब ऑफलाइन टूल्स तैयार हैं!"
+                else if (en) "I am Sarvesh V2.9.9 — Game Auto-Play, Agent Tools, Creator Studio, Plugins & full offline controls are ready!"
+                else "Main Sarvesh V2.9.9 (Antigravity Edition) hoon — saare tools aur game auto-play ready hain!"
             val detail = """
-Sarvesh V2.9 Offline Commands (bina API key):
-• Device: "torch on/off", "volume 60 / full / mute", "battery", "time", "date", "ram kitni hai", "storage kitni hai", "phone info"
-• Apps & Calls: "YouTube kholo", "Rahul ko call karo", "call uthao / kaato"
-• Messaging (confirmation ke saath): "Rahul ko whatsapp bhejo hello", "Papa ko SMS bhejo aa raha hoon"
-• Alarm / Timer: "7 baje ka alarm lagao", "5 minute ka timer"
-• Offline Schedule: "5 minute baad yaad dilao pani pina", "kal subah 7 baje yaad dilao gym", "roz subah 8 baje yaad dilao dawai", "mere tasks dikhao", "saare tasks hatao"
-• Offline Notes & Memory: "yaad rakho ...", "mera naam Nitin hai", "mere notes dikhao", "note 1 delete karo"
-• Calculator & Units: "25 + 40 * 2", "2000 ka 15 percent", "10 km to miles", "37 c to f", "5 kg to g"
-• Media & Navigation: "gaana play/pause/next", "screenshot", "scroll down", "back/home/recents"
-• Offline Tutor: "python sikhao", "kotlin basics", "java basics", "javascript basics", "git commands", "linux commands", "sql basics", "networking basics", "owasp top 10", "nmap basics", "ethical hacking basics"
+Sarvesh V2.9.9 (Antigravity Edition) — All Real Tools:
+• Game Auto-Play: "Duolingo khelo", "Matiks khelo", "ye game khelo", "<GameName> khelo", "game band karo", "taskbox kholo"
+• Agent Console: "agent console kholo", "web research <topic>", "url padho https://...", "files dikhao", "file banao test.html", "code search <word>", "terminal ls/battery/mem/calc", "plan banao <goal>"
+• Creator & Plugins: "creator studio kholo", "voice banao ...", "video banao ...", "poster banao ...", "plugin store kholo"
+• Voice & BT Mic: "voice studio kholo", "deep male voice karo", "awaaz bhari karo", "bluetooth mic on/off"
+• Messaging & VIP: "Ravi ko message bhejo hello" (ek baar poochkar mic kholega!), "Mummy ko VIP mein add karo", "VIP list dikhao"
+• Daily PA & Security: "daily brief", "mail mein upwork search karo", "screen par sawal ka jawab do", "anti theft guard kholo", "siren bajao", "meri location batao"
+• Core Phone: "torch on/off", "volume 60", "7 baje ka alarm", "5 min timer", "note likho ...", "python sikhao", "owasp top 10"
 • Full Chat AI (offline): Settings > Offline AI Model (Qwen2.5 1.5B GGUF) download/import karke load karo!
             """.trimIndent()
             return say to detail

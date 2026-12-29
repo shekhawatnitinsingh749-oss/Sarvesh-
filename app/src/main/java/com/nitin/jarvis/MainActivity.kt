@@ -688,6 +688,7 @@ class MainActivity : Activity() {
 
     private fun showAttachMenu() {
         val options = arrayOf(
+            "Antigravity Agent Console (18+ Tools)",
             "Photo / Image attach karo",
             "File attach karo (code / txt / pdf)",
             "Creator Studio (Voice WAV / Video MP4)",
@@ -703,24 +704,25 @@ class MainActivity : Activity() {
             .setTitle("Add ya Create karo")
             .setItems(options) { _, which ->
                 when (which) {
-                    0 -> try {
+                    0 -> startActivity(Intent(this, AgentConsoleActivity::class.java))
+                    1 -> try {
                         startActivityForResult(Intent(Intent.ACTION_OPEN_DOCUMENT).apply {
                             addCategory(Intent.CATEGORY_OPENABLE); type = "image/*"
                         }, REQ_PICK_IMAGE)
                     } catch (_: Exception) { log("Gallery picker nahi khula") }
-                    1 -> try {
+                    2 -> try {
                         startActivityForResult(Intent(Intent.ACTION_OPEN_DOCUMENT).apply {
                             addCategory(Intent.CATEGORY_OPENABLE); type = "*/*"
                         }, REQ_PICK_FILE)
                     } catch (_: Exception) { log("File picker nahi khula") }
-                    2 -> startActivity(Intent(this, CreatorStudioActivity::class.java))
-                    3 -> startActivity(Intent(this, ImageStudioActivity::class.java).putExtra("engine", "offline"))
-                    4 -> startActivity(Intent(this, ImageStudioActivity::class.java).putExtra("engine", "nano_banana"))
-                    5 -> startActivity(Intent(this, VoiceStudioActivity::class.java))
-                    6 -> startActivity(Intent(this, PluginStoreActivity::class.java))
-                    7 -> startActivity(Intent(this, HumanVisionActivity::class.java).putExtra("autoSnap", true))
-                    8 -> startActivity(Intent(this, TaskBoxActivity::class.java))
-                    9 -> startActivity(Intent(this, FileDeskActivity::class.java))
+                    3 -> startActivity(Intent(this, CreatorStudioActivity::class.java))
+                    4 -> startActivity(Intent(this, ImageStudioActivity::class.java).putExtra("engine", "offline"))
+                    5 -> startActivity(Intent(this, ImageStudioActivity::class.java).putExtra("engine", "nano_banana"))
+                    6 -> startActivity(Intent(this, VoiceStudioActivity::class.java))
+                    7 -> startActivity(Intent(this, PluginStoreActivity::class.java))
+                    8 -> startActivity(Intent(this, HumanVisionActivity::class.java).putExtra("autoSnap", true))
+                    9 -> startActivity(Intent(this, TaskBoxActivity::class.java))
+                    10 -> startActivity(Intent(this, FileDeskActivity::class.java))
                 }
             }.setNegativeButton("Cancel", null).show()
     }
@@ -904,7 +906,8 @@ class MainActivity : Activity() {
             if (preActs != null) {
                 for (i in 0 until preActs.length()) {
                     val ao = preActs.getJSONObject(i)
-                    if (ao.optString("type") == "generate_image" && ao.optString("engine") == "nano_banana") {
+                    val tp = ao.optString("type")
+                    if ((tp == "generate_image" && ao.optString("engine") == "nano_banana") || tp == "web_research" || tp == "read_url") {
                         bgResults[i] = Actions.run(this, ao, lg)
                     }
                 }
@@ -1314,7 +1317,7 @@ class MainActivity : Activity() {
             scCol.addView(this)
         }
         TextView(this).apply {
-            text = "Sarvesh v2.9.8 • Voice Studio, Plugins, BT Mic & VIP"; textSize = 10f; setTextColor(UiTheme.MUTED)
+            text = "Sarvesh v2.9.9 • Antigravity Agent Edition"; textSize = 10f; setTextColor(UiTheme.MUTED)
             scCol.addView(this)
         }
         settingsHeader.addView(scCol, LinearLayout.LayoutParams(0, -2, 1f).apply { leftMargin = dp(10) })
@@ -1405,6 +1408,35 @@ class MainActivity : Activity() {
         storageBar = ProgressBar(this, null, android.R.attr.progressBarStyleHorizontal).apply { max = 100 }
         heroCard.addView(storageBar, LinearLayout.LayoutParams(-1, dp(7)).apply { topMargin = dp(3) })
         sp.addView(heroCard, LinearLayout.LayoutParams(-1, -2).apply { topMargin = dp(10) })
+
+        // === ANTIGRAVITY AGENT CONSOLE HERO BANNER ===
+        val agentBanner = LinearLayout(this).apply {
+            orientation = LinearLayout.HORIZONTAL; gravity = Gravity.CENTER_VERTICAL
+            background = UiTheme.gradientRound(this@MainActivity, 0xFF0F2027.toInt(), 0xFF203A43.toInt(), 18)
+            setPadding(dp(14), dp(12), dp(12), dp(12))
+            elevation = dp(5).toFloat()
+            setOnClickListener { startActivity(Intent(this@MainActivity, AgentConsoleActivity::class.java)) }
+            addView(UiTheme.iconView(this@MainActivity, R.drawable.ic_cpu, 0xFF67E8F9.toInt(), 24))
+            val col = LinearLayout(this@MainActivity).apply { orientation = LinearLayout.VERTICAL }
+            TextView(this@MainActivity).apply {
+                text = "Antigravity Agent Console"
+                textSize = 14f; typeface = Typeface.DEFAULT_BOLD; setTextColor(UiTheme.WHITE)
+                col.addView(this)
+            }
+            TextView(this@MainActivity).apply {
+                text = "Any-Game Player • Planner • Terminal • Web • Grep"
+                textSize = 10f; setTextColor(0xFFBAE6FD.toInt())
+                col.addView(this)
+            }
+            addView(col, LinearLayout.LayoutParams(0, -2, 1f).apply { leftMargin = dp(10) })
+            TextView(this@MainActivity).apply {
+                text = "OPEN"; textSize = 10f; typeface = Typeface.DEFAULT_BOLD; setTextColor(0xFF0F172A.toInt())
+                background = UiTheme.round(this@MainActivity, 0xFF67E8F9.toInt(), 10)
+                setPadding(dp(10), dp(4), dp(10), dp(4))
+                addView(this)
+            }
+        }
+        sp.addView(agentBanner, LinearLayout.LayoutParams(-1, -2).apply { topMargin = dp(10) })
 
         // === 2x2 LUXURY STUDIO HUB GRID (Voice, Creator, Plugins, VIP) ===
         fun hubTile(iconRes: Int, title: String, sub: String, c1: Int, c2: Int, onClick: () -> Unit): LinearLayout =

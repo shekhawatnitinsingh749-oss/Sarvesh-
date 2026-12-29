@@ -327,8 +327,8 @@ class JarvisService : Service(), TextToSpeech.OnInitListener {
             PendingIntent.FLAG_IMMUTABLE or PendingIntent.FLAG_UPDATE_CURRENT
         )
         val n = Notification.Builder(this, ch)
-            .setContentTitle("Sarvesh v2.9.8 chalu hai")
-            .setContentText("Voice Studio • Plugins • BT Mic • VIP Alerts • Creator")
+            .setContentTitle("Sarvesh v2.9.9 • Antigravity Mode")
+            .setContentText("Agent Console • Game Auto-Play • Creator • Plugins • BT")
             .setSmallIcon(android.R.drawable.ic_btn_speak_now)
             .setContentIntent(openPi)
             .addAction(stopAct)
@@ -689,7 +689,8 @@ class JarvisService : Service(), TextToSpeech.OnInitListener {
             if (outActs != null) {
                 for (i in 0 until outActs.length()) {
                     val ao = outActs.getJSONObject(i)
-                    if (ao.optString("type") == "generate_image" && ao.optString("engine") == "nano_banana") {
+                    val tp = ao.optString("type")
+                    if ((tp == "generate_image" && ao.optString("engine") == "nano_banana") || tp == "web_research" || tp == "read_url") {
                         bgResults[i] = Actions.run(this, ao, effLang())
                     }
                 }

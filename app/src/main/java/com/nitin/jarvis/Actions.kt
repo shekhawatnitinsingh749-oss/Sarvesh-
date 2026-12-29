@@ -1071,13 +1071,64 @@ object Actions {
                         )
                     } else {
                         val styleIdx = when (kind) { "logo" -> MediaStudio.STYLE_MINIMAL; "wallpaper" -> MediaStudio.STYLE_NEON; else -> MediaStudio.STYLE_CRIMSON }
-                        val bmp = MediaStudio.generateGraphic(prompt, "Created offline with Sarvesh V2.9.8", styleIdx, ratioIdx)
+                        val bmp = MediaStudio.generateGraphic(prompt, "Created offline with Sarvesh V2.9.9", styleIdx, ratioIdx)
                         val savedFile = MediaStudio.saveToAppFiles(c, bmp, kind)
                         val galleryUri = MediaStudio.saveToGallery(c, bmp, prompt)
                         bmp.recycle()
                         val gNote = if (galleryUri != null) " (Gallery > Pictures/Sarvesh mein save!)" else ""
                         "=IMG:${savedFile.absolutePath}$DETAIL_SEP${m("'$prompt' ka $kind ban gaya$gNote", "'$prompt' का $kind बन गया$gNote")}"
                     }
+                }
+                "agent_console" -> {
+                    launch(c, Intent(c, AgentConsoleActivity::class.java))
+                    "=" + m("Antigravity Agent Console khol diya (18+ tools ready)!", "एंटिग्रैविटी एजेंट कंसोल खोल दिया!")
+                }
+                "web_research" -> {
+                    val q = a.optString("query").trim()
+                    val (say, det) = AgentTools.webSearchLive(c, q)
+                    "=" + if (det.isNotBlank()) "$say$DETAIL_SEP$det" else say
+                }
+                "read_url" -> {
+                    val u = a.optString("url").trim()
+                    val (say, det) = AgentTools.fetchUrlReadable(c, u)
+                    "=" + if (det.isNotBlank()) "$say$DETAIL_SEP$det" else say
+                }
+                "ws_write" -> {
+                    val path = a.optString("path").ifBlank { "note.txt" }
+                    val content = a.optString("content")
+                    val f = AgentTools.wsWrite(c, path, content)
+                    "=" + m("Workspace file '${f.name}' save ho gayi (${f.length()} B)!", "फ़ाइल '${f.name}' सेव हो गई!")
+                }
+                "ws_read" -> {
+                    val path = a.optString("path")
+                    val data = AgentTools.wsRead(c, path)
+                    if (data == null) "!" + m("File '$path' workspace mein nahi mili.", "फ़ाइल '$path' नहीं मिली।")
+                    else "=" + m("File '$path' screen par hai!", "फ़ाइल '$path' स्क्रीन पर है!") + DETAIL_SEP + data
+                }
+                "ws_list" -> {
+                    val files = AgentTools.wsList(c)
+                    if (files.isEmpty()) "=" + m("Workspace abhi khali hai. 'file banao test.html hello' bolo!", "वर्कस्पेस अभी खाली है।")
+                    else "=" + m("${files.size} workspace files mili!", "${files.size} फ़ाइलें मिलीं!") + DETAIL_SEP +
+                        files.joinToString("\n") { "• ${it.name} (${it.length()} B)" }
+                }
+                "ws_grep" -> {
+                    val q = a.optString("query")
+                    val hits = AgentTools.wsGrep(c, q)
+                    if (hits.isEmpty()) "=" + m("Workspace mein '$q' nahi mila.", "'$q' नहीं मिला।")
+                    else "=" + m("${hits.size} matches mile!", "${hits.size} मैच मिले!") + DETAIL_SEP + hits.joinToString("\n")
+                }
+                "safe_cmd" -> {
+                    val cmd = a.optString("cmd")
+                    val out = AgentTools.runSafeCmd(c, cmd)
+                    "=" + m("Command chala diya!", "कमांड चल गया!") + DETAIL_SEP + "$ $cmd\n$out"
+                }
+                "plan_goal" -> {
+                    val goal = a.optString("goal").ifBlank { "New Task" }
+                    val steps = AgentTools.buildPlanSteps(goal)
+                    AgentTools.savePlan(c, goal, steps)
+                    launch(c, Intent(c, AgentConsoleActivity::class.java))
+                    "=" + m("'$goal' ka ${steps.size}-step plan ban gaya!", "'$goal' का ${steps.size}-स्टेप प्लान बन गया!") + DETAIL_SEP +
+                        steps.mapIndexed { i, s -> "${i + 1}. ${s.title}" }.joinToString("\n")
                 }
                 "voice_studio" -> {
                     launch(c, Intent(c, VoiceStudioActivity::class.java))
