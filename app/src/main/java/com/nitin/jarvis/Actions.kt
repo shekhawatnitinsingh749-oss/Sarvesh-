@@ -1256,6 +1256,23 @@ object Actions {
                     }
                 }
                 "scroll" -> if (acc == null) off() else if (acc.scroll(a.optString("dir") != "up")) "ok" else "!" + m("Scroll nahi ho paya", "स्क्रॉल नहीं हो पाया")
+                "reel_scroll" -> SocialPilot.startReelScroll(
+                    c,
+                    a.optString("app", "current"),
+                    swipeUp = a.optString("dir", "down") != "up",
+                    intervalSecRaw = a.optInt("interval_sec", 5),
+                    single = a.optBoolean("single", false),
+                    alert = { msg -> JarvisService.speakAlert?.invoke(msg); JarvisService.log?.invoke(msg) }
+                )
+                "reel_scroll_stop" -> {
+                    SocialPilot.stop()
+                    "=" + m("Reels/Shorts auto-scroll band kar diya!", "रील्स/शॉर्ट्स ऑटो-स्क्रॉल बंद कर दिया!")
+                }
+                "share_video_to_app" -> SocialPilot.launchVideoHandoff(
+                    c,
+                    a.optString("target", "instagram"),
+                    a.optBoolean("auto_latest", false)
+                )
                 "type" -> {
                     val txt = a.optString("text")
                     if (txt.isNotBlank()) {

@@ -403,6 +403,46 @@ object Local {
                 val nm = m.groupValues[1].trim()
                 if (nm.length >= 2) return res(act("vip_remove").put("name", nm), say = "")
             }
+        // SocialPilot: Instagram Reels / YouTube Shorts auto-scroll & Gallery -> Reel/Short handoff (BEFORE offline MP4 generator!)
+        if (hasSub(
+                "scroll band", "scroll ruko", "scroll rok", "auto scroll stop", "stop scroll",
+                "reels band", "reels ruko", "shorts band", "shorts ruko", "स्क्रॉल बंद", "स्क्रॉल रोको"
+            )) {
+            return res(act("reel_scroll_stop"), say = "")
+        }
+        val mentionsSocial = hasSub("instagram", "insta", "instragram", "youtube", "yt", "इंस्टाग्राम", "यूट्यूब")
+        val mentionsReelOrShort = hasSub("reel", "reels", "short", "shorts", "रील", "रील्स", "शॉर्ट", "शॉर्ट्स")
+        val mentionsGallery = hasSub("gallery", "galery", "galry", "gellery", "camera roll", "गैलरी")
+        val mentionsUploadOrPost = hasSub("upload", "post", "share", "daalo", "dalo", "lagao", "banao", "bana", "बनाओ", "डालो", "अपलोड", "पोस्ट", "शेयर")
+        if ((mentionsGallery && (mentionsSocial || mentionsReelOrShort || hasSub("video", "वीडियो"))) ||
+            (mentionsSocial && mentionsReelOrShort && mentionsUploadOrPost && !hasSub("scroll", "स्क्रॉल", "chalao", "चलाओ"))) {
+            val target = if (hasSub("youtube", "yt", "यूट्यूब") || (!hasSub("instagram", "insta", "instragram", "इंस्टाग्राम") && hasSub("short", "shorts", "शॉर्ट", "शॉर्ट्स"))) "youtube" else "instagram"
+            val autoLatest = hasSub("latest", "last", "aakhiri", "akhiri", "naya", "लेटेस्ट", "आखिरी", "नया")
+            return res(act("share_video_to_app").put("target", target).put("auto_latest", autoLatest), say = "")
+        }
+        val mentionsScrollVerb = hasSub("scroll", "chalao", "chala", "swipe", "auto", "स्क्रॉल", "चलाओ", "स्वाइप")
+        val isSingleReelMove = hasSub("next reel", "agli reel", "agla reel", "next short", "agla short", "agli short", "ek scroll", "ek baar", "अगली रील", "अगला शॉर्ट")
+        if ((mentionsReelOrShort && (mentionsScrollVerb || isSingleReelMove || mentionsSocial)) ||
+            (mentionsSocial && hasSub("scroll", "स्क्रॉल", "auto scroll"))) {
+            val app = when {
+                hasSub("youtube", "yt", "यूट्यूब") -> "youtube"
+                hasSub("instagram", "insta", "instragram", "इंस्टाग्राम") -> "instagram"
+                hasSub("short", "shorts", "शॉर्ट", "शॉर्ट्स") -> "youtube"
+                hasSub("reel", "reels", "रील", "रील्स") -> "instagram"
+                else -> "current"
+            }
+            val dir = if (hasWord("previous", "prev", "pichli", "pichla", "upar", "ऊपर", "पिछली", "पिछला")) "up" else "down"
+            val intM = Regex("(?:har|every)\\s*(\\d{1,2})\\s*(?:sec|second|s|सेकंड)", RegexOption.IGNORE_CASE).find(raw)
+            val intervalSec = intM?.groupValues?.get(1)?.toIntOrNull()?.coerceIn(3, 30) ?: 5
+            return res(
+                act("reel_scroll")
+                    .put("app", app)
+                    .put("dir", dir)
+                    .put("interval_sec", intervalSec)
+                    .put("single", isSingleReelMove && !hasSub("auto", "lagatar", "लगातार")),
+                say = ""
+            )
+        }
         // Creator Studio: Prompt -> Voice (.wav), Video (.mp4), or hub
         if (hasSub("creator studio", "media studio", "studio kholo")) {
             return res(act("creator_studio").put("tab", 0), say = "")

@@ -840,15 +840,54 @@ class JarvisAccessibility : AccessibilityService() {
         return sb.toString().trim()
     }
 
+    fun swipeVertical(swipeUp: Boolean = true, durationMs: Long = 280L): Boolean {
+        val dm = resources.displayMetrics
+        val w = dm.widthPixels.coerceAtLeast(320).toFloat()
+        val h = dm.heightPixels.coerceAtLeast(640).toFloat()
+        val x1 = w * 0.52f
+        val x2 = w * 0.50f
+        val y1 = if (swipeUp) h * 0.78f else h * 0.26f
+        val y2 = if (swipeUp) h * 0.22f else h * 0.78f
+        return try {
+            val path = Path().apply {
+                moveTo(x1, y1)
+                lineTo(x2, y2)
+            }
+            val stroke = GestureDescription.StrokeDescription(path, 0L, durationMs.coerceIn(140L, 650L))
+            val ok = dispatchGesture(
+                GestureDescription.Builder().addStroke(stroke).build(),
+                object : GestureResultCallback() {
+                    override fun onCompleted(gestureDescription: GestureDescription?) {
+                        lastGestureDiag = "SWIPE OK (${y1.toInt()}→${y2.toInt()})"
+                    }
+                    override fun onCancelled(gestureDescription: GestureDescription?) {
+                        lastGestureDiag = "SWIPE CANCEL"
+                    }
+                },
+                null
+            )
+            lastGestureDiag = if (ok) "SWIPE SENT (${y1.toInt()}→${y2.toInt()})" else "SWIPE FAIL"
+            ok
+        } catch (e: Exception) {
+            lastGestureDiag = "SWIPE ERR: ${e.javaClass.simpleName}"
+            false
+        }
+    }
+
     fun scroll(down: Boolean): Boolean {
-        val r = findWindowRoot() ?: return false
+        val fg = currentForegroundPackage()
+        if (fg == SocialPilot.PKG_INSTAGRAM || fg == SocialPilot.PKG_YOUTUBE) {
+            if (swipeVertical(swipeUp = down)) return true
+        }
+        val r = findWindowRoot() ?: return swipeVertical(swipeUp = down)
         fun find(n: AccessibilityNodeInfo): AccessibilityNodeInfo? {
             if (n.isScrollable) return n
             for (i in 0 until n.childCount) n.getChild(i)?.let { c -> find(c)?.let { return it } }
             return null
         }
-        val s = find(r) ?: return false
-        return s.performAction(if (down) AccessibilityNodeInfo.ACTION_SCROLL_FORWARD else AccessibilityNodeInfo.ACTION_SCROLL_BACKWARD)
+        val s = find(r) ?: return swipeVertical(swipeUp = down)
+        val ok = s.performAction(if (down) AccessibilityNodeInfo.ACTION_SCROLL_FORWARD else AccessibilityNodeInfo.ACTION_SCROLL_BACKWARD)
+        return if (ok) true else swipeVertical(swipeUp = down)
     }
 
     fun typeText(t: String): Boolean {

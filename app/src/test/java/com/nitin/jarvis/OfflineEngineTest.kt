@@ -1038,4 +1038,45 @@ class OfflineEngineTest {
         assertFalse(ScreenQa.canonicalPairKey("Sport", "खेल") in remSet)
         assertTrue(ScreenQa.canonicalPairKey("Musik", "संगीत") in remSet)
     }
+
+    @Test
+    fun v2914SocialReelsScrollAndGalleryHandoff() {
+        // 1. User's exact Instagram Reels scroll (including typo "instragram")
+        val igScroll = Local.parse("instragram per reels scroll karo", "hinglish")!!
+            .getJSONArray("actions").getJSONObject(0)
+        assertEquals("reel_scroll", igScroll.getString("type"))
+        assertEquals("instagram", igScroll.getString("app"))
+        assertEquals("down", igScroll.getString("dir"))
+        assertEquals(false, igScroll.getBoolean("single"))
+
+        // 2. YouTube Shorts scroll with custom interval
+        val ytScroll = Local.parse("youtube par shorts scroll karo har 8 second", "hinglish")!!
+            .getJSONArray("actions").getJSONObject(0)
+        assertEquals("reel_scroll", ytScroll.getString("type"))
+        assertEquals("youtube", ytScroll.getString("app"))
+        assertEquals(8, ytScroll.getInt("interval_sec"))
+
+        // 3. Single next reel & stop scroll
+        val nextReel = Local.parse("next reel", "en")!!.getJSONArray("actions").getJSONObject(0)
+        assertEquals("reel_scroll", nextReel.getString("type"))
+        assertTrue(nextReel.getBoolean("single"))
+        assertEquals("reel_scroll_stop", Local.parse("scroll band karo", "hinglish")!!.getJSONArray("actions").getJSONObject(0).getString("type"))
+
+        // 4. Gallery video -> Instagram Reels & YouTube Shorts handoff (MUST NOT hijack into offline MP4 Creator Studio!)
+        val igGal = Local.parse("video gallery se instragram per reels banao", "hinglish")!!
+            .getJSONArray("actions").getJSONObject(0)
+        assertEquals("share_video_to_app", igGal.getString("type"))
+        assertEquals("instagram", igGal.getString("target"))
+
+        val ytGal = Local.parse("gallery se latest video youtube par upload karo", "hinglish")!!
+            .getJSONArray("actions").getJSONObject(0)
+        assertEquals("share_video_to_app", ytGal.getString("type"))
+        assertEquals("youtube", ytGal.getString("target"))
+        assertTrue(ytGal.getBoolean("auto_latest"))
+
+        // 5. Pure prompt-to-video creation STILL routes to CreatorStudioActivity
+        val cs = Local.parse("video banao Morning motivation quote", "hinglish")!!
+            .getJSONArray("actions").getJSONObject(0)
+        assertEquals("creator_studio", cs.getString("type"))
+    }
 }

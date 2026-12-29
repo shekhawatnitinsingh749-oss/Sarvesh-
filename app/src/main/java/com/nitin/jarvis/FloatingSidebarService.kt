@@ -171,6 +171,7 @@ class FloatingSidebarService : Service() {
         miniAction("DBG", 0xFF4B5563.toInt()) { copyGameDiag() }
         miniAction("■", UiTheme.RED) {
             StreakPilot.stop()
+            SocialPilot.stop()
             updateLiveUi()
         }
 
@@ -305,6 +306,16 @@ class FloatingSidebarService : Service() {
             val r = StreakPilot.startSingle(this, "matiks") { m -> JarvisService.speakAlert?.invoke(m); JarvisService.log?.invoke(m) }
             Toast.makeText(this, r.removePrefix("=").removePrefix("!"), Toast.LENGTH_SHORT).show()
         }
+        barBtn("IG Reels Auto-Scroll", UiTheme.SOFT_RED, UiTheme.INK) {
+            setExpanded(false)
+            val r = SocialPilot.startReelScroll(this, "instagram") { m -> JarvisService.speakAlert?.invoke(m); JarvisService.log?.invoke(m) }
+            Toast.makeText(this, r.removePrefix("=").removePrefix("!"), Toast.LENGTH_LONG).show()
+        }
+        barBtn("YT Shorts Auto-Scroll", UiTheme.SOFT_RED, UiTheme.INK) {
+            setExpanded(false)
+            val r = SocialPilot.startReelScroll(this, "youtube") { m -> JarvisService.speakAlert?.invoke(m); JarvisService.log?.invoke(m) }
+            Toast.makeText(this, r.removePrefix("=").removePrefix("!"), Toast.LENGTH_LONG).show()
+        }
         barBtn("Answer Screen (Q&A)") {
             setExpanded(false)
             val acc = JarvisAccessibility.inst
@@ -336,9 +347,10 @@ class FloatingSidebarService : Service() {
         }
         stopBtn = barBtn("Stop Active Pilot", UiTheme.AMBER, UiTheme.WHITE) {
             StreakPilot.stop()
+            SocialPilot.stop()
             AppWatch.stop()
             updateLiveUi()
-            Toast.makeText(this, "Pilot / Watch band kar diya", Toast.LENGTH_SHORT).show()
+            Toast.makeText(this, "Pilot / Scroll / Watch band kar diya", Toast.LENGTH_SHORT).show()
         }
         barBtn("Open Sarvesh App", UiTheme.BG, UiTheme.INK) {
             setExpanded(false)
@@ -366,21 +378,24 @@ class FloatingSidebarService : Service() {
             if (!::dotView.isInitialized) return@post
             val dotColor = when {
                 StreakPilot.isActive && (JarvisAccessibility.inst == null || StreakPilot.statusText.startsWith("AI err")) -> UiTheme.RED
-                StreakPilot.isActive -> UiTheme.AMBER
+                StreakPilot.isActive || SocialPilot.isActive -> UiTheme.AMBER
                 AppWatch.isActive -> UiTheme.RED
                 else -> UiTheme.EMERALD
             }
             dotView.background = UiTheme.round(this, dotColor, 6)
-            hudStrip.visibility = if (!expanded && StreakPilot.isActive) View.VISIBLE else View.GONE
+            hudStrip.visibility = if (!expanded && (StreakPilot.isActive || SocialPilot.isActive)) View.VISIBLE else View.GONE
             if (StreakPilot.isActive) {
                 hudTextTv.text = "${StreakPilot.activeApp.take(10)} #${StreakPilot.playedCount}: ${StreakPilot.statusText.take(42)}"
+            } else if (SocialPilot.isActive) {
+                hudTextTv.text = "${SocialPilot.activeApp.take(10)}: ${SocialPilot.statusText.take(42)}"
             }
             statusTv.text = when {
                 StreakPilot.isActive -> "${StreakPilot.activeApp} (${StreakPilot.lastNodeCount}n/${StreakPilot.lastClickableCount}c)\n${StreakPilot.statusText.take(78)}"
+                SocialPilot.isActive -> "${SocialPilot.activeApp} Auto-Scroll\n${SocialPilot.statusText.take(78)}"
                 AppWatch.isActive -> "Watching ${AppWatch.activeApp}"
                 else -> "E:${DailyBrief.unseenCount(this, "email")} • J:${DailyBrief.unseenCount(this, "job")} • T:${Tasks.count(this)}"
             }
-            stopBtn.visibility = if (StreakPilot.isActive || AppWatch.isActive) View.VISIBLE else View.GONE
+            stopBtn.visibility = if (StreakPilot.isActive || SocialPilot.isActive || AppWatch.isActive) View.VISIBLE else View.GONE
             try { if (::container.isInitialized && container.isAttachedToWindow) wm.updateViewLayout(container, params) } catch (_: Exception) {}
         }
     }
