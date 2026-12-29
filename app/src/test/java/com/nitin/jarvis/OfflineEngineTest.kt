@@ -965,4 +965,39 @@ class OfflineEngineTest {
         assertFalse(err.contains(fakeKey))
         assertTrue(err.contains("[redacted]"))
     }
+
+    @Test
+    fun v2912DuolingoSentenceGuardAndSubmitLabels() {
+        // 1. Exact real-device Duolingo Hindi->German sentence screen from Android 16 v2.9.10 DBG report
+        val sentLines = listOf(
+            "आपके पास 15 एनर्जी बाकी हैं", "15", "इस वाक्य का अनुवाद करें",
+            "Die Rechnung ist hier.", "यहाँ", "माँ", "करते", "है", "बिल", "चेक करें"
+        )
+        val sentClicks = listOf("यहाँ", "माँ", "करते", "है", "बिल", "चेक करें")
+        assertTrue(ScreenQa.isSentenceTranslationScreen(sentLines, sentClicks))
+        // Single-word offline quiz solver MUST return null so it never taps lone 'बिल' and hits 'चेक करें'!
+        assertNull(ScreenQa.solveOfflineQuiz(sentLines, sentClicks))
+        // Exact offline sentence phrasebook solves ALL 3 words in exact order!
+        assertEquals(listOf("बिल", "यहाँ", "है"), ScreenQa.solveOfflineSentence(sentLines, sentClicks))
+
+        // Unknown sentence returns null (safe wait — zero energy burned!)
+        val unknownSent = listOf("इस वाक्य का अनुवाद करें", "Wo ist der Bahnhof?", "स्टेशन", "कहाँ", "है", "सेब", "चेक करें")
+        assertTrue(ScreenQa.isSentenceTranslationScreen(unknownSent, listOf("स्टेशन", "कहाँ", "है", "सेब", "चेक करें")))
+        assertNull(ScreenQa.solveOfflineQuiz(unknownSent, listOf("स्टेशन", "कहाँ", "है", "सेब", "चेक करें")))
+        assertNull(ScreenQa.solveOfflineSentence(unknownSent, listOf("स्टेशन", "कहाँ", "है", "सेब", "चेक करें")))
+
+        // Missing word in options -> returns null instead of partial sequence!
+        assertNull(ScreenQa.solveOfflineSentence(sentLines, listOf("बिल", "है", "चेक करें")))
+
+        // 2. Photo-select screen is still correctly classified as image quiz, NOT sentence translation
+        val imgQuiz = listOf("सही फ़ोटो चुनें", "die Rechnung", "बिल")
+        assertTrue(ScreenQa.isDuoImageQuizScreen(imgQuiz))
+        assertFalse(ScreenQa.isSentenceTranslationScreen(imgQuiz, listOf("बिल", "सेब")))
+        assertEquals("बिल", ScreenQa.solveOfflineQuiz(imgQuiz, listOf("बिल", "सेब")))
+
+        // 3. 'चेक करें' MUST match POST_ANSWER_SUBMIT_LABELS cleanly!
+        assertTrue(StreakPilot.matchesSafeLabel("चेक करें", StreakPilot.POST_ANSWER_SUBMIT_LABELS))
+        assertTrue(StreakPilot.matchesSafeLabel("चेक करें →", setOf("चेक")))
+        assertTrue(StreakPilot.matchesSafeLabel("जांचें", StreakPilot.POST_ANSWER_SUBMIT_LABELS))
+    }
 }

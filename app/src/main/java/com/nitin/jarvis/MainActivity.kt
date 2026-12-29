@@ -1317,7 +1317,7 @@ class MainActivity : Activity() {
             scCol.addView(this)
         }
         TextView(this).apply {
-            text = "Sarvesh v2.9.9 • Antigravity Agent Edition"; textSize = 10f; setTextColor(UiTheme.MUTED)
+            text = "Sarvesh v${BuildConfig.VERSION_NAME} • Antigravity Agent Edition"; textSize = 10f; setTextColor(UiTheme.MUTED)
             scCol.addView(this)
         }
         settingsHeader.addView(scCol, LinearLayout.LayoutParams(0, -2, 1f).apply { leftMargin = dp(10) })

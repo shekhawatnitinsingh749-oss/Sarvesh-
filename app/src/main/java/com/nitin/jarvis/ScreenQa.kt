@@ -186,6 +186,85 @@ object ScreenQa {
         "can't listen now", "can't speak now", "छोड़ें", "अभी नहीं", "skip", "अगला"
     ).map { StreakPilot.normalizeLabel(it) }.toSet()
 
+    // Exact-match starter German->Hindi Duolingo A1 sentences (only fires when ALL words exist verbatim in options!)
+    val DUOLINGO_SENTENCES: Map<String, List<String>> = mapOf(
+        "die rechnung ist hier" to listOf("बिल", "यहाँ", "है"),
+        "der kaffee ist heiß" to listOf("कॉफ़ी", "गर्म", "है"),
+        "der kaffee ist heiss" to listOf("कॉफ़ी", "गर्म", "है"),
+        "das wasser ist kalt" to listOf("पानी", "ठंडा", "है"),
+        "das brot ist gut" to listOf("रोटी", "अच्छा", "है"),
+        "ich trinke kaffee" to listOf("मैं", "कॉफ़ी", "पीता", "हूँ"),
+        "ich trinke tee" to listOf("मैं", "चाय", "पीता", "हूँ"),
+        "ich trinke wasser" to listOf("मैं", "पानी", "पीता", "हूँ"),
+        "ich esse brot" to listOf("मैं", "रोटी", "खाता", "हूँ"),
+        "das ist ein buch" to listOf("यह", "एक", "किताब", "है"),
+        "das ist mein bruder" to listOf("यह", "मेरा", "भाई", "है"),
+        "das ist meine mutter" to listOf("यह", "मेरी", "माँ", "है")
+    )
+
+    private val SENTENCE_PROMPT_HINTS = listOf(
+        "इस वाक्य का अनुवाद", "वाक्य का अनुवाद", "translate this sentence",
+        "write this in", "इसे हिंदी में", "इसे अंग्रेजी में", "इसे जर्मन में",
+        "übersetze diesen satz", "tap what you hear"
+    ).map { StreakPilot.normalizeLabel(it) }
+
+    private val DUO_QUIZ_PROMPT_HINTS = listOf(
+        "सही फ़ोटो चुनें", "सही फोटो चुनें", "सही जवाब चुनें",
+        "select the correct image", "choose the correct image"
+    ).map { StreakPilot.normalizeLabel(it) }
+
+    fun isDuoImageQuizScreen(lines: List<String>): Boolean {
+        return lines.any { raw ->
+            val nl = StreakPilot.normalizeLabel(raw)
+            DUO_QUIZ_PROMPT_HINTS.any { nl.contains(it) }
+        }
+    }
+
+    // Detects full-sentence word-bank translation screens so single-word offline matcher NEVER submits a partial answer!
+    fun isSentenceTranslationScreen(lines: List<String>, options: List<String> = emptyList()): Boolean {
+        val normLines = lines.map { StreakPilot.normalizeLabel(it) }
+        if (normLines.any { nl -> SENTENCE_PROMPT_HINTS.any { nl.contains(it) } }) return true
+        if (options.size >= 4) {
+            return lines.any { raw ->
+                val t = raw.trim()
+                val words = StreakPilot.normalizeLabel(t).split(" ").filter { it.isNotBlank() }
+                words.size >= 4 && (t.endsWith(".") || t.endsWith("।") || t.endsWith("?")) &&
+                    !t.contains("एनर्जी") && !t.lowercase(Locale.ROOT).contains("energy")
+            }
+        }
+        return false
+    }
+
+    // Exact full-sentence offline solver: returns ordered clickable labels ONLY when EVERY word is present verbatim!
+    fun solveOfflineSentence(lines: List<String>, options: List<String>): List<String>? {
+        if (options.isEmpty()) return null
+        val normLines = lines.map { StreakPilot.normalizeLabel(it) }.toSet()
+        val optMap = LinkedHashMap<String, String>()
+        for (item in options) {
+            val n = StreakPilot.normalizeLabel(item)
+            if (n.isNotBlank() && n !in DUO_INTRO_NOISE && !optMap.containsKey(n)) optMap[n] = item
+        }
+        if (optMap.isEmpty()) return null
+        for ((src, words) in DUOLINGO_SENTENCES) {
+            val srcNorm = StreakPilot.normalizeLabel(src)
+            if (normLines.contains(srcNorm)) {
+                val mapped = ArrayList<String>()
+                var allFound = true
+                for (w in words) {
+                    val wn = StreakPilot.normalizeLabel(w)
+                    val hit = optMap[wn] ?: if (wn == "काफी") optMap["कॉफी"] else null
+                    if (hit == null) {
+                        allFound = false
+                        break
+                    }
+                    mapped.add(hit)
+                }
+                if (allFound && mapped.isNotEmpty()) return mapped
+            }
+        }
+        return null
+    }
+
     private fun hasWordToken(lineNorm: String, tokenNorm: String): Boolean {
         if (tokenNorm.isEmpty()) return false
         return lineNorm == tokenNorm ||
@@ -196,6 +275,8 @@ object ScreenQa {
 
     // Pure JVM-testable offline Duo/MCQ/New-Word matcher (works on clickables AND nested photo-card lines!)
     fun solveOfflineQuiz(lines: List<String>, options: List<String>): String? {
+        // NEVER tap a single partial word on a full-sentence translation screen (would burn Duolingo energy!)
+        if (isSentenceTranslationScreen(lines, options)) return null
         val normLines = lines.map { StreakPilot.normalizeLabel(it) }
 
         fun tryMatchPool(pool: List<String>): String? {
@@ -538,7 +619,7 @@ Rules:
 - NEVER tap Buy, Super, Max, Free Trial, Upgrade, Shop, Subscribe, Watch Ad, Pay, UPI, Premium, or Delete.
 - If it is a listening or speaking exercise ("listen", "speak this"), return {"action":"tap","targets":["Can't listen now"]} or "Can't speak now".
 - If the screen is a tile-based equation builder (shows CLEAR + operator tiles like +, -, ×, ÷, = + number tiles, common in Matiks), inspect the screenshot for any pre-filled slots, then return {"action":"tap","targets":["tile1","tile2",...]} in exact tap order to complete a valid equation (e.g. ["20","×","4","=","80"]). Do NOT tap CLEAR unless wrong tiles are already selected.
-- If there is a word-bank sentence translation, return {"action":"tap","targets":["word1","word2",...]} in EXACT order matching clickable options verbatim.
+- If there is a word-bank sentence translation (e.g. "इस वाक्य का अनुवाद करें" / "Translate this sentence"), return {"action":"tap","targets":["word1","word2",...]} with ALL required words in EXACT left-to-right order matching Clickable labels verbatim (NEVER return only 1 word when multiple words form the sentence!).
 - If it is a multiple choice / math / pair match with a readable clickable label, return {"action":"tap","targets":["exact option text"]}.
 - If an answer is already selected and CHECK / CONTINUE / NEXT / START is ready, return {"action":"tap","targets":["CHECK"]} or ["CONTINUE"] or ["START"].
 - If it requires typing into a text box, return {"action":"type","text":"answer"}.

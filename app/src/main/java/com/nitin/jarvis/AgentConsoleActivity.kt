@@ -50,7 +50,7 @@ class AgentConsoleActivity : Activity() {
         }, LinearLayout.LayoutParams(dp(36), dp(36)))
         val tc = LinearLayout(this).apply { orientation = LinearLayout.VERTICAL }
         TextView(this).apply { text = "Antigravity Agent Console"; textSize = 16.5f; typeface = Typeface.DEFAULT_BOLD; setTextColor(UiTheme.WHITE); tc.addView(this) }
-        TextView(this).apply { text = "Sarvesh v2.9.9 • Game Player • Planner • Terminal • Web"; textSize = 10f; setTextColor(0xFF93C5FD.toInt()); tc.addView(this) }
+        TextView(this).apply { text = "Sarvesh v${BuildConfig.VERSION_NAME} • Game Player • Planner • Terminal • Web"; textSize = 10f; setTextColor(0xFF93C5FD.toInt()); tc.addView(this) }
         top.addView(tc, LinearLayout.LayoutParams(0, -2, 1f).apply { leftMargin = dp(10) })
         TextView(this).apply {
             text = "18+ TOOLS"; textSize = 9.5f; typeface = Typeface.DEFAULT_BOLD; setTextColor(0xFF6EE7B7.toInt())

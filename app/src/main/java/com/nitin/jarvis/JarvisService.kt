@@ -327,7 +327,7 @@ class JarvisService : Service(), TextToSpeech.OnInitListener {
             PendingIntent.FLAG_IMMUTABLE or PendingIntent.FLAG_UPDATE_CURRENT
         )
         val n = Notification.Builder(this, ch)
-            .setContentTitle("Sarvesh v2.9.9 • Antigravity Mode")
+            .setContentTitle("Sarvesh v${BuildConfig.VERSION_NAME} • Antigravity Mode")
             .setContentText("Agent Console • Game Auto-Play • Creator • Plugins • BT")
             .setSmallIcon(android.R.drawable.ic_btn_speak_now)
             .setContentIntent(openPi)

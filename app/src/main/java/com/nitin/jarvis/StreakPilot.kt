@@ -69,24 +69,34 @@ object StreakPilot {
         "अभी बोल नहीं सकते", "मैं अभी बोल नहीं सकता", "अभी बोल नहीं सकता"
     )
 
+    val POST_ANSWER_SUBMIT_LABELS = setOf(
+        "check", "continue", "next", "चेक", "चेक करें", "जाँचें", "जांचें",
+        "आगे बढ़ें", "आगे चलें", "जारी रखें", "जारी रखो", "अगला"
+    )
+
+    private val CHECK_ONLY_LABELS = setOf("check", "चेक", "चेक करें", "जाँचें", "जांचें")
+
     private val SAFE_ADVANCE_LABELS = setOf(
         "start", "start lesson", "start +10 xp", "start +15 xp", "start +20 xp",
         "start +25 xp", "start +30 xp", "start +40 xp", "claim xp", "keep learning",
         "continue", "continue lesson", "continue anyway", "continue to lesson",
         "practice", "practice to earn hearts", "get started", "keep practicing",
-        "next", "check", "got it", "no thanks", "maybe later", "skip", "not now", "later",
+        "next", "check", "got it", "no thanks", "no, thanks", "maybe later", "skip", "not now", "later",
         "play", "play now", "play again", "try again", "retry", "rematch", "new game",
         "begin", "start game", "daily challenge", "daily duel", "skip lesson",
-        "start streak", "keep going", "claim", "ok", "okay", "done",
+        "start streak", "keep going", "claim", "ok", "okay", "done", "dismiss", "close",
         "शुरू करें", "चलो शुरू करें", "जारी रखें", "जारी रखो", "अगला", "अगला सबक",
-        "खेलें", "फिर से खेलें", "आगे बढ़ें", "आगे चलें", "नहीं धन्यवाद",
-        "चेक", "चेक करें", "जाँचें", "जांचें", "छोड़ें", "अभी नहीं", "ठीक है", "समझ गया"
+        "खेलें", "फिर से खेलें", "आगे बढ़ें", "आगे चलें", "नहीं धन्यवाद", "चलो", "प्रैक्टिस",
+        "चेक", "चेक करें", "जाँचें", "जांचें", "छोड़ें", "अभी नहीं", "ठीक है", "समझ गया", "समझ गए"
     ) + SAFE_SKIP_AUDIO_LABELS
+
+    // Menu/Continue-only labels used on active quiz/sentence screens so we NEVER click CHECK before all answer words are tapped!
+    private val SAFE_MENU_ONLY_LABELS = SAFE_ADVANCE_LABELS - CHECK_ONLY_LABELS
 
     private val SAFE_PREFIX_WORDS = setOf(
         "start", "continue", "check", "next", "claim", "practice", "play",
         "begin", "skip", "keep", "can't", "cant", "i can't", "no thanks", "maybe later",
-        "शुरू", "जारी", "आगे", "जांच", "जाँच"
+        "शुरू", "जारी", "आगे", "जांच", "जाँच", "चेक"
     )
 
     private val BLOCKED_GAME_PROMOS = listOf(
@@ -503,7 +513,9 @@ object StreakPilot {
             appendLine("LastGesture: ${JarvisAccessibility.lastGestureDiag.ifBlank { "none" }}")
             appendLine("LastAI: ${ScreenQa.lastGameAiError.ifBlank { lastAiDiag.ifBlank { "none" } }} | Model: ${ScreenQa.lastGameAiModel.ifBlank { "none" }}")
             if (liveDump != null) {
-                appendLine("LivePkg: ${liveDump.pkg} | HasEdit: ${liveDump.hasEditable}")
+                val tileFlag = isTileEquationScreen(liveDump.clickables)
+                val sentFlag = ScreenQa.isSentenceTranslationScreen(liveDump.lines, liveDump.clickables)
+                appendLine("LivePkg: ${liveDump.pkg} | HasEdit: ${liveDump.hasEditable} | TileEq: $tileFlag | Sentence: $sentFlag")
                 appendLine("LiveLines(${liveDump.lines.size}): ${liveDump.lines.take(16).joinToString(" | ")}")
                 appendLine("LiveClicks(${liveDump.clickables.size}): ${liveDump.clickables.take(12).joinToString(" | ")}")
             } else {
@@ -685,8 +697,10 @@ object StreakPilot {
                     NetworkUtils.isOnline(appCtx) && apiKey.isNotBlank() &&
                     now >= aiCooldownUntilMs
                 val isTileEq = isTileEquationScreen(options)
+                val isSent = (activeKey == "duolingo" || activeKey == "current") && ScreenQa.isSentenceTranslationScreen(lines, options)
+                val isDuoImg = (activeKey == "duolingo" || activeKey == "current") && ScreenQa.isDuoImageQuizScreen(lines)
 
-                if (autoMath && !isTileEq && (activeKey == "matiks" || activeKey == "duolingo" || activeKey == "current" || low.contains("matiks"))) {
+                if (autoMath && !isTileEq && !isSent && (activeKey == "matiks" || activeKey == "duolingo" || activeKey == "current" || low.contains("matiks"))) {
                     val solved = extractAndSolveMath(lines, options)
                     if (solved != null && (isForce || solved.expression != lastSolvedExpr || now - lastSolvedAt > 1400L)) {
                         lastSolvedExpr = solved.expression
@@ -697,9 +711,9 @@ object StreakPilot {
                             statusText = "#$playedCount: ${solved.expression} = ${solved.answerText} (tap)"
                             FloatingSidebarService.refreshState()
                             h.postDelayed({
-                                acc.clickSafeButtonFiltered(setOf("check", "next", "continue", "जाँचें", "जांचें"), targetPkgs, ::isBlockedGamePromo, preferGesture = true)
-                            }, 320L)
-                            h.postDelayed(this, 650L)
+                                acc.clickSafeButtonFiltered(POST_ANSWER_SUBMIT_LABELS, targetPkgs, ::isBlockedGamePromo, preferGesture = true)
+                            }, 340L)
+                            h.postDelayed(this, 680L)
                             return
                         } else {
                             keypadInFlight = true
@@ -726,28 +740,38 @@ object StreakPilot {
                     val eqs = findTileEquations(options)
                     if (eqs.size == 1 || (!canUseAi && eqs.isNotEmpty())) {
                         val seq = eqs[0]
-                        lastSucceededSig = screenSig
                         statusText = "Tile eq: ${seq.joinToString(" ")}"
                         FloatingSidebarService.refreshState()
                         executeTapSequence(acc, ScreenQa.GameMove("tap", seq, reason = "tile_eq"), screenSig, targetPkgs)
-                        h.postDelayed(this, 1750L)
+                        h.postDelayed(this, 2050L)
                         return
                     }
                 }
 
-                // 4. Offline Duolingo / vocab MCQ solver (works without API key & even when clickables miss nested photo-card text!)
+                // 4. Offline Duolingo solver: exact full-sentence word-bank OR single-word MCQ (NEVER guesses 1 word on a sentence!)
                 if ((activeKey == "duolingo" || activeKey == "current") && lines.size >= 2 && (isForce || screenSig != lastSucceededSig)) {
-                    val quizAns = ScreenQa.solveOfflineQuiz(lines, options)
-                    if (quizAns != null && acc.tapGameOption(quizAns, targetPkgs, ::isBlockedGamePromo, preferGesture = true)) {
-                        lastSucceededSig = screenSig
-                        playedCount++
-                        statusText = "#$playedCount: vocab tap '$quizAns'"
-                        FloatingSidebarService.refreshState()
-                        h.postDelayed({
-                            acc.clickSafeButtonFiltered(setOf("check", "continue", "next", "चेक", "जाँचें", "जांचें", "आगे बढ़ें", "जारी रखें"), targetPkgs, ::isBlockedGamePromo, preferGesture = true)
-                        }, 420L)
-                        h.postDelayed(this, 900L)
-                        return
+                    if (isSent) {
+                        val sentWords = ScreenQa.solveOfflineSentence(lines, options)
+                        if (sentWords != null) {
+                            statusText = "Sentence: ${sentWords.joinToString(" ")}"
+                            FloatingSidebarService.refreshState()
+                            executeTapSequence(acc, ScreenQa.GameMove("tap", sentWords, reason = "offline_sent"), screenSig, targetPkgs)
+                            h.postDelayed(this, 260L * sentWords.size + 700L)
+                            return
+                        }
+                    } else {
+                        val quizAns = ScreenQa.solveOfflineQuiz(lines, options)
+                        if (quizAns != null && acc.tapGameOption(quizAns, targetPkgs, ::isBlockedGamePromo, preferGesture = true)) {
+                            lastSucceededSig = screenSig
+                            playedCount++
+                            statusText = "#$playedCount: vocab tap '$quizAns'"
+                            FloatingSidebarService.refreshState()
+                            h.postDelayed({
+                                acc.clickSafeButtonFiltered(POST_ANSWER_SUBMIT_LABELS, targetPkgs, ::isBlockedGamePromo, preferGesture = true)
+                            }, 420L)
+                            h.postDelayed(this, 900L)
+                            return
+                        }
                     }
                 }
 
@@ -849,9 +873,10 @@ object StreakPilot {
                     return
                 }
 
-                // 6. Safe menu advance (Start / Continue / Practice / Check / Next — fuzzy + gesture tap, skips Super/Max/Trial/Buy/Ads!)
+                // 6. Safe menu advance — on active quiz/sentence screens exclude CHECK buttons so we NEVER burn energy on empty/partial answers!
                 if (autoAdvance && (isForce || now - lastAdvanceAt > 1200L)) {
-                    val clicked = acc.clickSafeButtonFiltered(SAFE_ADVANCE_LABELS, targetPkgs, ::isBlockedGamePromo, preferGesture = true)
+                    val safeLabels = if ((isSent || isDuoImg) && screenSig != lastSucceededSig) SAFE_MENU_ONLY_LABELS else SAFE_ADVANCE_LABELS
+                    val clicked = acc.clickSafeButtonFiltered(safeLabels, targetPkgs, ::isBlockedGamePromo, preferGesture = true)
                     if (clicked) {
                         lastAdvanceAt = now
                         statusText = "Next/Start (${lines.size} nodes)"
@@ -862,7 +887,10 @@ object StreakPilot {
                 }
 
                 // 7. Honest live diagnostic message so user NEVER wonders why it paused!
-                if (aiCooldownLeftSec > 0L) {
+                if (isSent && !canUseAi && screenSig != lastSucceededSig) {
+                    statusText = if (aiCooldownLeftSec > 0L) "Sentence safe (AI wait ${aiCooldownLeftSec}s)"
+                    else "Sentence needs AI key (no energy lost)"
+                } else if (aiCooldownLeftSec > 0L) {
                     statusText = "Offline fallback (${aiCooldownLeftSec}s AI wait)"
                 } else if (!canUseAi && lines.size <= 3) {
                     statusText = "Canvas (${lines.size}n) — Gemini key dalo"
@@ -917,17 +945,22 @@ object StreakPilot {
             return
         }
         var idx = 0
-        var tappedAny = false
+        var tappedCount = 0
         fun step() {
             if (!isActive || idx >= targets.size) {
-                if (tappedAny) {
+                if (tappedCount == targets.size) {
                     playedCount++
                     lastSucceededSig = screenSig
-                    statusText = "#$playedCount: '${targets.take(2).joinToString(" ")}'"
+                    statusText = "#$playedCount: '${targets.take(3).joinToString(" ")}'"
                     FloatingSidebarService.refreshState()
                     h.postDelayed({
-                        acc.clickSafeButtonFiltered(setOf("check", "continue", "next", "जाँचें", "चेक"), targetPkgs, ::isBlockedGamePromo, preferGesture = true)
-                    }, 350L)
+                        acc.clickSafeButtonFiltered(POST_ANSWER_SUBMIT_LABELS, targetPkgs, ::isBlockedGamePromo, preferGesture = true)
+                    }, 380L)
+                } else if (tappedCount > 0) {
+                    // Partial sequence tapped — DO NOT hit CHECK (prevents burning Duolingo energy!)
+                    failedSigCounts[screenSig] = (failedSigCounts[screenSig] ?: 0) + 1
+                    statusText = "Partial tap ($tappedCount/${targets.size}) — no submit"
+                    FloatingSidebarService.refreshState()
                 } else if (move.tapX >= 0 && move.tapY >= 0 && acc.tapNormalizedPoint(move.tapX, move.tapY)) {
                     playedCount++
                     lastSucceededSig = screenSig
@@ -942,10 +975,10 @@ object StreakPilot {
             }
             val tgt = targets[idx]
             if (!isBlockedGamePromo(tgt) && acc.tapGameOption(tgt, targetPkgs, ::isBlockedGamePromo, preferGesture = true)) {
-                tappedAny = true
+                tappedCount++
             }
             idx++
-            h.postDelayed({ step() }, 220L)
+            h.postDelayed({ step() }, 280L)
         }
         step()
     }
