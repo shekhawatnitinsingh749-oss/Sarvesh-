@@ -165,6 +165,28 @@ object AgentTools {
         return if (f.exists() && f.isFile) f.readText().take(8000) else null
     }
 
+    // Pure JVM-testable surgical string replacement (prefers exact match, refuses missing match)
+    fun applyReplace(content: String, oldText: String, newText: String): Pair<String, Boolean> {
+        if (oldText.isEmpty()) return content to false
+        val idx = content.indexOf(oldText)
+        if (idx < 0) return content to false
+        return (content.substring(0, idx) + newText + content.substring(idx + oldText.length)) to true
+    }
+
+    fun wsReplace(c: Context, nameRaw: String, oldText: String, newText: String): String {
+        val safe = safeFileName(nameRaw)
+        val f = File(workspaceDir(c), safe)
+        if (!f.exists() || !f.isFile) return "File not found: $safe"
+        val orig = f.readText()
+        val (updated, ok) = applyReplace(orig, oldText, newText)
+        if (!ok) return "Replace skipped: target text not found in $safe"
+        f.writeText(updated)
+        return "OK: patched $safe (${orig.length} → ${updated.length} chars)"
+    }
+
+    fun latestHtmlFile(c: Context): File? =
+        wsList(c).firstOrNull { it.name.endsWith(".html", true) || it.name.endsWith(".htm", true) }
+
     fun wsList(c: Context): List<File> =
         workspaceDir(c).listFiles()?.filter { it.isFile }?.sortedByDescending { it.lastModified() } ?: emptyList()
 
@@ -195,7 +217,7 @@ object AgentTools {
         var mainAns = ""
         try {
             val conn = (URL("https://api.duckduckgo.com/?q=$enc&format=json&no_html=1&skip_disambig=1").openConnection() as HttpURLConnection).apply {
-                connectTimeout = 5000; readTimeout = 7000; setRequestProperty("User-Agent", "SarveshAgent/2.9.9")
+                connectTimeout = 4500; readTimeout = 6500; setRequestProperty("User-Agent", "SarveshAgent/${BuildConfig.VERSION_NAME}")
             }
             if (conn.responseCode in 200..299) {
                 val o = JSONObject(conn.inputStream.bufferedReader().readText())
@@ -213,7 +235,7 @@ object AgentTools {
             try {
                 val wikiEnc = try { URLEncoder.encode(q.replace(' ', '_'), "UTF-8") } catch (_: Exception) { q }
                 val conn = (URL("https://en.wikipedia.org/api/rest_v1/page/summary/$wikiEnc").openConnection() as HttpURLConnection).apply {
-                    connectTimeout = 5000; readTimeout = 7000; setRequestProperty("User-Agent", "SarveshAgent/2.9.9")
+                    connectTimeout = 4500; readTimeout = 6500; setRequestProperty("User-Agent", "SarveshAgent/${BuildConfig.VERSION_NAME}")
                 }
                 if (conn.responseCode in 200..299) {
                     val o = JSONObject(conn.inputStream.bufferedReader().readText())
@@ -250,7 +272,7 @@ object AgentTools {
         }
         return try {
             val conn = (URL(url).openConnection() as HttpURLConnection).apply {
-                connectTimeout = 6000; readTimeout = 9000; setRequestProperty("User-Agent", "SarveshAgent/2.9.9")
+                connectTimeout = 5000; readTimeout = 8000; setRequestProperty("User-Agent", "SarveshAgent/${BuildConfig.VERSION_NAME}")
             }
             val code = conn.responseCode
             val html = (if (code in 200..299) conn.inputStream else conn.errorStream)?.bufferedReader()?.readText().orEmpty().take(120_000)
@@ -272,22 +294,25 @@ object AgentTools {
         val arg = trimmed.substringAfter(' ', "").trim()
         return when (cmd) {
             "help" -> """
-Sarvesh Safe Terminal (Antigravity v2.9.9):
-  ls                 List workspace files
-  cat <file>         Read workspace file
-  grep <word>        Search across workspace files
-  write <f> <text>   Create/overwrite workspace file
-  rm <file>          Delete workspace file
-  pwd                Workspace folder path
-  date               Current local date/time
-  mem                RAM & storage telemetry
-  battery            Battery status
-  net                Online / Brain mode status
-  streaks            Duolingo & Matiks streak summary
-  plugins            Installed plugins list
-  vip                VIP urgent contacts list
-  calc <expr>        Offline calculator
+Sarvesh Safe Terminal (Antigravity v${BuildConfig.VERSION_NAME}):
+  ls                        List workspace files
+  cat <file>                Read workspace file
+  grep <word>               Search across workspace files
+  write <f> <text>          Create/overwrite workspace file
+  replace <f> <old> => <new> Surgical edit in file
+  rm <file>                 Delete workspace file
+  ver                       Version, SDK, AI model & file count
+  pwd                       Workspace folder path
+  date                      Current local date/time
+  mem                       RAM & storage telemetry
+  battery                   Battery status
+  net                       Online / Brain mode status
+  streaks                   Duolingo & Matiks streak summary
+  plugins                   Installed plugins list
+  vip                       VIP urgent contacts list
+  calc <expr>               Offline calculator
             """.trimIndent()
+            "ver" -> "Sarvesh v${BuildConfig.VERSION_NAME} | SDK ${Build.VERSION.SDK_INT} | Model: ${ScreenQa.lastGameAiModel.ifBlank { "auto" }} | Files: ${wsList(c).size}"
             "pwd" -> workspaceDir(c).absolutePath
             "date" -> SimpleDateFormat("yyyy-MM-dd HH:mm:ss z", Locale.ENGLISH).format(Date())
             "ls" -> {
@@ -307,6 +332,16 @@ Sarvesh Safe Terminal (Antigravity v2.9.9):
                 else {
                     val f = wsWrite(c, name, body)
                     "Wrote ${f.length()} B -> ${f.name}"
+                }
+            }
+            "replace" -> {
+                val name = arg.substringBefore(' ').trim()
+                val rest = arg.substringAfter(' ', "")
+                if (name.isBlank() || !rest.contains("=>")) "Usage: replace <file> <old> => <new>"
+                else {
+                    val oldTxt = rest.substringBefore("=>").trim()
+                    val newTxt = rest.substringAfter("=>").trim()
+                    wsReplace(c, name, oldTxt, newTxt)
                 }
             }
             "rm" -> if (wsDelete(c, arg)) "Deleted $arg" else "Not found: $arg"

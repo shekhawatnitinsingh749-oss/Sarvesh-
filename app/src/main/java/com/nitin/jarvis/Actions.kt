@@ -1122,6 +1122,22 @@ object Actions {
                     val out = AgentTools.runSafeCmd(c, cmd)
                     "=" + m("Command chala diya!", "कमांड चल गया!") + DETAIL_SEP + "$ $cmd\n$out"
                 }
+                "ws_replace" -> {
+                    val p = a.optString("path").ifBlank { a.optString("file") }
+                    val oldTxt = a.optString("old_text").ifBlank { a.optString("old") }
+                    val newTxt = a.optString("new_text").ifBlank { a.optString("new") }
+                    "=" + AgentTools.wsReplace(c, p, oldTxt, newTxt)
+                }
+                "preview_html" -> {
+                    val f = a.optString("file").trim()
+                    launch(c, Intent(c, HtmlPreviewActivity::class.java).putExtra("file", f))
+                    "=" + m("Live HTML preview khol diya!", "लाइव HTML प्रीव्यू खोल दिया!")
+                }
+                "agent_run" -> {
+                    val goal = a.optString("goal").ifBlank { "New Task" }
+                    launch(c, Intent(c, AgentConsoleActivity::class.java).putExtra("auto_goal", goal))
+                    "=" + m("Autonomous Agent Loop chalu kiya: '$goal'!", "ऑटोनॉमस एजेंट लूप शुरू किया: '$goal'!")
+                }
                 "plan_goal" -> {
                     val goal = a.optString("goal").ifBlank { "New Task" }
                     val steps = AgentTools.buildPlanSteps(goal)

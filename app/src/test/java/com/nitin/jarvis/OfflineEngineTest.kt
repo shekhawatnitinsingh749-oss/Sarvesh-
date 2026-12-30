@@ -1103,4 +1103,47 @@ class OfflineEngineTest {
         assertTrue(best.contains("reels", true))
         assertTrue(best.contains("scroll", true))
     }
+
+    @Test
+    fun v2916AntigravityAgentLoopAndSurgicalEdit() {
+        // 1. Surgical string replacement (exact match succeeds, missing match refuses safely)
+        val (patched, ok1) = AgentTools.applyReplace("<h1>Hello</h1>\n<p>Old</p>", "<p>Old</p>", "<p>New</p>")
+        assertTrue(ok1)
+        assertEquals("<h1>Hello</h1>\n<p>New</p>", patched)
+        val (unchanged, ok2) = AgentTools.applyReplace("<h1>Hello</h1>", "MISSING", "X")
+        assertFalse(ok2)
+        assertEquals("<h1>Hello</h1>", unchanged)
+
+        // 2. AgentLoop ReAct step parser (markdown fences + tool_calls + done flag)
+        val raw = """
+            ```json
+            {"thought":"Need to inspect workspace first","say":"Checking files","tool_calls":[{"type":"ws_list"},{"type":"ws_write","path":"index.html","content":"<h1>Hi</h1>"}],"done":false}
+            ```
+        """.trimIndent()
+        val turn = AgentLoop.parseStepJson(raw)!!
+        assertEquals("Need to inspect workspace first", turn.thought)
+        assertEquals(2, turn.toolCalls.size)
+        assertEquals("ws_list", turn.toolCalls[0].type)
+        assertEquals("ws_write", turn.toolCalls[1].type)
+        assertFalse(turn.done)
+
+        // 3. Strict safety allowlist: only sandboxed/read tools auto-run!
+        assertTrue(AgentLoop.isSafeAutoTool("ws_list"))
+        assertTrue(AgentLoop.isSafeAutoTool("ws_replace"))
+        assertTrue(AgentLoop.isSafeAutoTool("web_research"))
+        assertTrue(AgentLoop.isSafeAutoTool("screen_read"))
+        assertFalse(AgentLoop.isSafeAutoTool("sms"))
+        assertFalse(AgentLoop.isSafeAutoTool("whatsapp"))
+        assertFalse(AgentLoop.isSafeAutoTool("call"))
+        assertFalse(AgentLoop.isSafeAutoTool("share_video_to_app"))
+
+        // 4. Voice/text routing for autonomous loop & live HTML preview
+        val ar = Local.parse("agent se calculator index.html banao", "hinglish")!!.getJSONArray("actions").getJSONObject(0)
+        assertEquals("agent_run", ar.getString("type"))
+        assertTrue(ar.getString("goal").contains("calculator", true))
+
+        val pv = Local.parse("preview dikhao calculator.html", "hinglish")!!.getJSONArray("actions").getJSONObject(0)
+        assertEquals("preview_html", pv.getString("type"))
+        assertEquals("calculator.html", pv.getString("file"))
+    }
 }

@@ -319,10 +319,19 @@ object Local {
             return res(act("streak_play").put("apps", "current"), say = "")
         }
 
-        // 4c2. Antigravity Agent Console & Pocket Tools (Web Research, URL Reader, Files, Grep, Safe Terminal, Goal Planner)
+        // 4c2. Antigravity Agent Console & Pocket Tools (Autonomous Loop, Preview, Web Research, URL Reader, Files, Grep, Safe Terminal, Goal Planner)
         if (hasSub("agent console", "antigravity", "tool hub", "agent mode", "agent tools", "tools kholo", "टूल बॉक्स", "एजेंट")) {
             return res(act("agent_console"), say = "")
         }
+        if (hasSub("preview dikhao", "app preview", "html preview", "html chalao", "index.html chalao", "प्रीव्यू दिखाओ", "ऐप चलाओ")) {
+            val fileM = Regex("([\\w.-]+\\.html?)", RegexOption.IGNORE_CASE).find(raw)
+            return res(act("preview_html").put("file", fileM?.groupValues?.get(1).orEmpty()), say = "")
+        }
+        Regex("^(?:agent\\s+se|autonomous\\s+mode|autonomous|khud\\s+plan\\s+karke|khud\\s+se|एजेंट\\s+से)\\s+(.+?)(?:\\s+(?:karwao|karo|karao|banao|bana\\s*do|करवाओ|करो|बनाओ))?$", RegexOption.IGNORE_CASE)
+            .find(raw.trim())?.let { m ->
+                val goal = m.groupValues[1].trim()
+                if (goal.length >= 3) return res(act("agent_run").put("goal", goal), say = "")
+            }
         Regex("^(?:web\\s+research|research|google\\s+research|deep\\s+search|रिसर्च)(?:\\s+karo|\\s+about|\\s+on)?\\s+(.+)", RegexOption.IGNORE_CASE)
             .find(raw.trim())?.let { m ->
                 val q = m.groupValues[1].trim()

@@ -83,6 +83,84 @@ class AgentConsoleActivity : Activity() {
             setOnClickListener { fn() }
         }
 
+        // === 0. AUTONOMOUS AGENT LOOP (TRUE ANTIGRAVITY: PLAN → THINK → TOOL → OBSERVE → DONE!) ===
+        val cLoop = card("Autonomous Agent Loop (Antigravity Clone)", "Think → Tool → Observe → Edit → Verify (max 5 steps, safe tools only)")
+        val agentEt = EditText(this).apply {
+            hint = "Koi bhi kaam likho (e.g. Calculator index.html banao / Kotlin research karke notes.md save karo)"
+            setTextColor(UiTheme.WHITE); setHintTextColor(0xFF64748B.toInt()); textSize = 12.5f
+            minLines = 2
+            background = UiTheme.round(this@AgentConsoleActivity, 0xFF0D131D.toInt(), 10, 0xFF283548.toInt(), 1)
+            setPadding(dp(10), dp(8), dp(10), dp(8))
+            cLoop.addView(this)
+        }
+        val traceTv = TextView(this).apply {
+            text = "Ready — goal likhkar 'Run Agent' dabao! (Safe tools only: files, replace, grep, web, URL, screen, calc)"
+            textSize = 10.5f; setTextColor(0xFF93C5FD.toInt()); typeface = Typeface.MONOSPACE
+            setTextIsSelectable(true)
+            background = UiTheme.round(this@AgentConsoleActivity, 0xFF070A10.toInt(), 12, 0xFF1E293B.toInt(), 1)
+            setPadding(dp(10), dp(9), dp(10), dp(9))
+        }
+        fun launchAgent(goalRaw: String) {
+            val g = goalRaw.trim()
+            if (g.isBlank()) return
+            if (AgentLoop.isRunning) {
+                Toast.makeText(this, "Agent pehle se chal raha hai — Stop dabao!", Toast.LENGTH_SHORT).show()
+                return
+            }
+            val lg = getSharedPreferences("j", MODE_PRIVATE).getString("lang", "hi") ?: "hi"
+            val lines = ArrayList<String>()
+            traceTv.text = "[START] Goal: $g\n"
+            Thread {
+                val out = AgentLoop.runGoal(this, g, lg) { ev ->
+                    val tag = when (ev.kind) {
+                        "plan" -> "[PLAN]"
+                        "think" -> "[THINK ${ev.step}/${ev.maxSteps}]"
+                        "tool" -> "[TOOL]"
+                        "observe" -> "[OBS]"
+                        "done" -> "[DONE ✅]"
+                        "stopped" -> "[STOP]"
+                        else -> "[ERR]"
+                    }
+                    lines.add("$tag ${ev.message}")
+                    val joined = lines.takeLast(14).joinToString("\n")
+                    runOnUiThread {
+                        traceTv.text = joined
+                        renderPlan()
+                    }
+                }
+                runOnUiThread {
+                    JarvisService.log?.invoke("AgentLoop: $out")
+                    renderPlan()
+                }
+            }.start()
+        }
+        val aRow = LinearLayout(this).apply { orientation = LinearLayout.HORIZONTAL }
+        aRow.addView(btn("Run Agent", 0xFF0891B2.toInt()) {
+            val g = agentEt.text.toString().trim()
+            if (g.isNotBlank()) launchAgent(g)
+        }, LinearLayout.LayoutParams(0, dp(38), 1.3f).apply { rightMargin = dp(4) })
+        aRow.addView(btn("Stop", 0xFFBE123C.toInt()) {
+            AgentLoop.requestStop()
+            Toast.makeText(this, "Stop signal bhej diya", Toast.LENGTH_SHORT).show()
+        }, LinearLayout.LayoutParams(0, dp(38), 0.7f).apply { rightMargin = dp(4) })
+        aRow.addView(btn("Preview HTML", 0xFF059669.toInt()) {
+            startActivity(Intent(this, HtmlPreviewActivity::class.java))
+        }, LinearLayout.LayoutParams(0, dp(38), 1f))
+        cLoop.addView(aRow, LinearLayout.LayoutParams(-1, -2).apply { topMargin = dp(7); bottomMargin = dp(6) })
+        val chipRow = LinearLayout(this).apply { orientation = LinearLayout.HORIZONTAL }
+        listOf(
+            "Calculator" to "Ek working dark-mode Calculator index.html banao aur verify karo",
+            "Research" to "Android Kotlin coroutines research karke notes.md mein save karo",
+            "Check Files" to "Workspace ki saari files aur battery/RAM status check karke report do"
+        ).forEachIndexed { i, (lbl, prompt) ->
+            chipRow.addView(btn(lbl, 0xFF1E293B.toInt(), 0xFFE2E8F0.toInt()) {
+                agentEt.setText(prompt)
+                launchAgent(prompt)
+            }, LinearLayout.LayoutParams(0, dp(32), 1f).apply { if (i > 0) leftMargin = dp(3) })
+        }
+        cLoop.addView(chipRow, LinearLayout.LayoutParams(-1, -2).apply { bottomMargin = dp(8) })
+        cLoop.addView(traceTv)
+
         // === 1. GAME AUTO-PLAY DOCK (NEVER REFUSES!) ===
         val cGame = card("StreakPilot Game Auto-Play Dock", "Real touch gestures + Math + Vocab + Vision tap_xy (NO refusals!)")
         val gRow1 = LinearLayout(this).apply { orientation = LinearLayout.HORIZONTAL }
@@ -116,8 +194,8 @@ class AgentConsoleActivity : Activity() {
         cPlan.addView(planBox)
         renderPlan()
 
-        // === 3. SAFE MINI-TERMINAL (LS, CAT, GREP, CALC, WEB, MEM, STREAKS) ===
-        val cTerm = card("Safe Tool Terminal", "Commands: ls • cat • grep • write • calc • mem • streaks • plugins • vip • help")
+        // === 3. SAFE MINI-TERMINAL (LS, CAT, GREP, REPLACE, VER, CALC, WEB, MEM, STREAKS) ===
+        val cTerm = card("Safe Tool Terminal", "ls • cat • grep • replace • preview • ver • calc • mem • streaks • help")
         termOutTv = TextView(this).apply {
             text = AgentTools.runSafeCmd(this@AgentConsoleActivity, "help")
             textSize = 10.5f; setTextColor(0xFF6EE7B7.toInt()); typeface = Typeface.MONOSPACE
@@ -128,7 +206,7 @@ class AgentConsoleActivity : Activity() {
         }
         val tRow = LinearLayout(this).apply { orientation = LinearLayout.HORIZONTAL; gravity = Gravity.CENTER_VERTICAL }
         termEt = EditText(this).apply {
-            hint = "ls / grep / calc 25*8 / streaks"
+            hint = "ls / ver / preview index.html / calc 25*8"
             setTextColor(UiTheme.WHITE); setHintTextColor(0xFF64748B.toInt()); textSize = 12.5f
             typeface = Typeface.MONOSPACE
             background = UiTheme.round(this@AgentConsoleActivity, 0xFF0D131D.toInt(), 10, 0xFF283548.toInt(), 1)
@@ -136,13 +214,18 @@ class AgentConsoleActivity : Activity() {
             tRow.addView(this, LinearLayout.LayoutParams(0, -2, 1f).apply { rightMargin = dp(5) })
         }
         tRow.addView(btn("Run", 0xFF10B981.toInt()) {
-            val cmd = termEt.text.toString()
-            termOutTv.text = "$ $cmd\n" + AgentTools.runSafeCmd(this, cmd)
+            val cmd = termEt.text.toString().trim()
+            if (cmd.lowercase().startsWith("preview")) {
+                val fn = cmd.substringAfter(' ', "").trim()
+                startActivity(Intent(this, HtmlPreviewActivity::class.java).putExtra("file", fn))
+            } else {
+                termOutTv.text = "$ $cmd\n" + AgentTools.runSafeCmd(this, cmd)
+            }
             termEt.setText("")
         }, LinearLayout.LayoutParams(-2, dp(38)))
         cTerm.addView(tRow, LinearLayout.LayoutParams(-1, -2).apply { topMargin = dp(8) })
         val quickRow = LinearLayout(this).apply { orientation = LinearLayout.HORIZONTAL }
-        listOf("ls", "mem", "streaks", "plugins", "vip").forEachIndexed { i, q ->
+        listOf("ls", "ver", "mem", "streaks", "plugins").forEachIndexed { i, q ->
             quickRow.addView(btn(q, 0xFF243044.toInt(), 0xFFCBD5E1.toInt()) {
                 termOutTv.text = "$ $q\n" + AgentTools.runSafeCmd(this, q)
             }, LinearLayout.LayoutParams(0, dp(32), 1f).apply { if (i > 0) leftMargin = dp(3) })
@@ -198,6 +281,12 @@ class AgentConsoleActivity : Activity() {
             insets
         }
         setContentView(root)
+
+        val autoGoal = intent.getStringExtra("auto_goal").orEmpty().trim()
+        if (b == null && autoGoal.isNotBlank()) {
+            agentEt.setText(autoGoal)
+            launchAgent(autoGoal)
+        }
     }
 
     private fun startGame(key: String) {
