@@ -23,4 +23,5 @@ add_library(sarvesh_llama SHARED llama_jni.cpp)
 find_library(log-lib log)
 
 target_compile_features(sarvesh_llama PRIVATE cxx_std_17)
+target_link_options(sarvesh_llama PRIVATE "-Wl,-z,max-page-size=16384")
 target_link_libraries(sarvesh_llama PRIVATE llama ${log-lib})

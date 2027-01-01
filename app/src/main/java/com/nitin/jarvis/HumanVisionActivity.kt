@@ -338,7 +338,7 @@ class HumanVisionActivity : Activity(), TextToSpeech.OnInitListener {
         val b64 = Base64.encodeToString(bos.toByteArray(), Base64.NO_WRAP)
         bmp.recycle() // discarded immediately from memory; NEVER written to disk!
 
-        val key = (p.getString("key", "") ?: "").filter { !it.isWhitespace() }
+        val key = SecureVault.getApiKey(this)
         val online = NetworkUtils.isOnline(this)
         val lg = effLang()
         val nm = MemoryStore.getUserName(this).ifBlank { "sir" }

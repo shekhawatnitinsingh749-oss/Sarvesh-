@@ -21,21 +21,58 @@ import kotlin.math.cos
 import kotlin.math.sin
 
 object UiTheme {
-    const val BG = 0xFFFFF5F7.toInt()
-    const val CARD = 0xFFFFFFFF.toInt()
-    const val CODE_BG = 0xFFFDF0F3.toInt()
-    const val SOFT_RED = 0xFFFCE6EB.toInt()
-    const val BORDER = 0xFFF1CFD7.toInt()
-    const val RED = 0xFFD7193F.toInt()
-    const val RED_LIGHT = 0xFFFF3860.toInt()
-    const val RED_DARK = 0xFF8C0D29.toInt()
-    const val EMERALD = 0xFF12805C.toInt()
-    const val EMERALD_BG = 0xFFE3F5EE.toInt()
-    const val AMBER = 0xFFC96A0A.toInt()
-    const val AMBER_BG = 0xFFFEF3E2.toInt()
-    const val INK = 0xFF26161A.toInt()
-    const val MUTED = 0xFF70535A.toInt()
+    @JvmField var isDark: Boolean = true
+    @JvmField var BG = 0xFF080C14.toInt()
+    @JvmField var CARD = 0xFF101725.toInt()
+    @JvmField var CODE_BG = 0xFF0A0F1A.toInt()
+    @JvmField var SOFT_RED = 0xFF28131B.toInt()
+    @JvmField var BORDER = 0xFF23304A.toInt()
+    @JvmField var RED = 0xFFE11D48.toInt()
+    @JvmField var RED_LIGHT = 0xFFFB7185.toInt()
+    @JvmField var RED_DARK = 0xFF881337.toInt()
+    @JvmField var CYAN = 0xFF22D3EE.toInt()
+    @JvmField var EMERALD = 0xFF10B981.toInt()
+    @JvmField var EMERALD_BG = 0xFF0C2A21.toInt()
+    @JvmField var AMBER = 0xFFF59E0B.toInt()
+    @JvmField var AMBER_BG = 0xFF2A1D0A.toInt()
+    @JvmField var INK = 0xFFF1F5F9.toInt()
+    @JvmField var MUTED = 0xFF94A3B8.toInt()
     const val WHITE = 0xFFFFFFFF.toInt()
+
+    fun applyPalette(dark: Boolean) {
+        isDark = dark
+        if (dark) {
+            BG = 0xFF080C14.toInt()
+            CARD = 0xFF101725.toInt()
+            CODE_BG = 0xFF0A0F1A.toInt()
+            SOFT_RED = 0xFF28131B.toInt()
+            BORDER = 0xFF23304A.toInt()
+            RED = 0xFFE11D48.toInt()
+            RED_LIGHT = 0xFFFB7185.toInt()
+            RED_DARK = 0xFF881337.toInt()
+            EMERALD = 0xFF10B981.toInt()
+            EMERALD_BG = 0xFF0C2A21.toInt()
+            AMBER = 0xFFF59E0B.toInt()
+            AMBER_BG = 0xFF2A1D0A.toInt()
+            INK = 0xFFF1F5F9.toInt()
+            MUTED = 0xFF94A3B8.toInt()
+        } else {
+            BG = 0xFFFFF5F7.toInt()
+            CARD = 0xFFFFFFFF.toInt()
+            CODE_BG = 0xFFFDF0F3.toInt()
+            SOFT_RED = 0xFFFCE6EB.toInt()
+            BORDER = 0xFFF1CFD7.toInt()
+            RED = 0xFFD7193F.toInt()
+            RED_LIGHT = 0xFFFF3860.toInt()
+            RED_DARK = 0xFF8C0D29.toInt()
+            EMERALD = 0xFF12805C.toInt()
+            EMERALD_BG = 0xFFE3F5EE.toInt()
+            AMBER = 0xFFC96A0A.toInt()
+            AMBER_BG = 0xFFFEF3E2.toInt()
+            INK = 0xFF26161A.toInt()
+            MUTED = 0xFF70535A.toInt()
+        }
+    }
 
     fun dp(c: Context, v: Int): Int = (v * c.resources.displayMetrics.density).toInt()
 

@@ -169,7 +169,7 @@ object MediaStudio {
         if (!NetworkUtils.isOnline(c)) {
             return Result.failure(IllegalStateException("Internet band hai — Nano Banana 2 cloud AI image ke liye internet chahiye. Offline HD Studio bina internet chalta hai!"))
         }
-        val key = (c.getSharedPreferences("j", Context.MODE_PRIVATE).getString("key", "") ?: "")
+        val key = SecureVault.getApiKey(c)
             .filter { !it.isWhitespace() }
         if (key.isBlank()) {
             return Result.failure(IllegalStateException("Control Center > Optional Gemini API Key mein key daalein (Nano Banana 2 API cloud model hai; billing required)."))

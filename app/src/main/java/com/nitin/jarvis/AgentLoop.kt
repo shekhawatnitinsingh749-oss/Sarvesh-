@@ -35,12 +35,52 @@ object AgentLoop {
         "web_research", "read_url", "safe_cmd", "plan_goal", "screen_read"
     )
 
+    private const val PREF_HIST = "sarvesh_agent_history"
+    private const val KEY_HIST = "runs"
+
     @Volatile private var cancelFlag = false
+    @Volatile private var pauseFlag = false
     @Volatile var isRunning: Boolean = false
+        private set
+    @Volatile var isPaused: Boolean = false
         private set
 
     fun requestStop() {
         cancelFlag = true
+        pauseFlag = false
+        isPaused = false
+    }
+
+    fun setPaused(paused: Boolean) {
+        pauseFlag = paused
+        isPaused = paused
+    }
+
+    fun saveRunHistory(c: Context, goal: String, status: String, steps: Int, summary: String) {
+        val sp = c.getSharedPreferences(PREF_HIST, Context.MODE_PRIVATE)
+        val arr = try { JSONArray(sp.getString(KEY_HIST, "[]")) } catch (_: Exception) { JSONArray() }
+        arr.put(
+            JSONObject()
+                .put("g", goal.take(120))
+                .put("st", status)
+                .put("n", steps)
+                .put("sum", summary.take(220))
+                .put("ts", System.currentTimeMillis())
+        )
+        while (arr.length() > 30) arr.remove(0)
+        sp.edit().putString(KEY_HIST, arr.toString()).apply()
+    }
+
+    fun loadRunHistory(c: Context): List<String> {
+        val arr = try { JSONArray(c.getSharedPreferences(PREF_HIST, Context.MODE_PRIVATE).getString(KEY_HIST, "[]")) } catch (_: Exception) { JSONArray() }
+        val df = java.text.SimpleDateFormat("d MMM HH:mm", Locale.ENGLISH)
+        val out = ArrayList<String>()
+        for (i in arr.length() - 1 downTo 0) {
+            val o = arr.optJSONObject(i) ?: continue
+            val t = df.format(java.util.Date(o.optLong("ts", 0L)))
+            out.add("[${o.optString("st").uppercase(Locale.ROOT)} • ${o.optInt("n")} steps • $t] ${o.optString("g")}\n${o.optString("sum")}")
+        }
+        return out
     }
 
     // Pure JVM-testable safety allowlist for autonomous execution
@@ -248,8 +288,7 @@ RULES:
             AgentTools.savePlan(c, goal, planSteps)
             onEvent(AgentStepEvent(0, maxSteps, "plan", "Plan (${planSteps.size} steps): $goal"))
 
-            val key = (c.getSharedPreferences("j", Context.MODE_PRIVATE).getString("key", "") ?: "")
-                .filter { !it.isWhitespace() }
+            val key = SecureVault.getApiKey(c)
             val canOnline = NetworkUtils.brainMode(c) != NetworkUtils.MODE_OFFLINE &&
                 NetworkUtils.isOnline(c) && key.isNotBlank()
 
@@ -270,6 +309,7 @@ RULES:
                 } else {
                     "Offline mode: '$goal' ka plan aur safe local checks poore hue. Full multi-step autonomous AI loop ke liye Gemini key + internet chahiye."
                 }
+                saveRunHistory(c, goal, "offline", 1, summary)
                 onEvent(AgentStepEvent(1, maxSteps, "observe", obs.joinToString("\n")))
                 onEvent(AgentStepEvent(1, maxSteps, "done", summary))
                 return summary
@@ -283,22 +323,38 @@ RULES:
             )
 
             var finalSummary: String
+            var executedSteps = 0
             for (step in 1..maxSteps) {
+                while (pauseFlag && !cancelFlag) {
+                    onEvent(AgentStepEvent(step, maxSteps, "think", "Paused — Resume dabao..."))
+                    try { Thread.sleep(600L) } catch (_: InterruptedException) { break }
+                }
                 if (cancelFlag) {
                     val stopMsg = if (lang == "hi") "एजेंट लूप रोक दिया गया।" else "Agent loop stopped."
+                    saveRunHistory(c, goal, "stopped", executedSteps, stopMsg)
                     onEvent(AgentStepEvent(step, maxSteps, "stopped", stopMsg))
                     return stopMsg
                 }
+                executedSteps = step
                 onEvent(AgentStepEvent(step, maxSteps, "think", "Soch raha hoon… ($step/$maxSteps)"))
-                val (rawReply, meta) = callGeminiStep(key, sys, contents)
+                var (rawReply, meta) = callGeminiStep(key, sys, contents)
+                if (rawReply == null && !cancelFlag) {
+                    // Single transient error recovery retry
+                    onEvent(AgentStepEvent(step, maxSteps, "think", "Transient error — retrying step $step…"))
+                    try { Thread.sleep(900L) } catch (_: InterruptedException) {}
+                    val retry = callGeminiStep(key, sys, contents)
+                    rawReply = retry.first; meta = retry.second
+                }
                 if (rawReply == null) {
-                    val errMsg = "AI error: $meta"
+                    val errMsg = "AI error: ${SecureVault.redactSecret(meta, key)}"
+                    saveRunHistory(c, goal, "error", executedSteps, errMsg)
                     onEvent(AgentStepEvent(step, maxSteps, "error", errMsg))
                     return errMsg
                 }
                 val turn = parseStepJson(rawReply)
                 if (turn == null) {
                     val cleanTxt = rawReply.take(400)
+                    saveRunHistory(c, goal, "done", executedSteps, cleanTxt)
                     onEvent(AgentStepEvent(step, maxSteps, "done", cleanTxt))
                     return cleanTxt
                 }
@@ -314,6 +370,7 @@ RULES:
                 if (turn.toolCalls.isEmpty() || (turn.done && turn.toolCalls.isEmpty())) {
                     finalSummary = turn.say.ifBlank { turn.thought }.ifBlank { "Task complete!" }
                     markAllDone(c, goal, planSteps)
+                    saveRunHistory(c, goal, "done", executedSteps, finalSummary)
                     onEvent(AgentStepEvent(step, maxSteps, "done", finalSummary))
                     return finalSummary
                 }
@@ -341,6 +398,7 @@ RULES:
                 if (turn.done) {
                     finalSummary = turn.say.ifBlank { "Done!" }
                     markAllDone(c, goal, planSteps)
+                    saveRunHistory(c, goal, "done", executedSteps, finalSummary)
                     onEvent(AgentStepEvent(step, maxSteps, "done", finalSummary))
                     return finalSummary
                 }
@@ -353,10 +411,13 @@ RULES:
             }
             finalSummary = if (lang == "hi") "अधिकतम $maxSteps चरण पूरे हुए। नतीजे लॉग और वर्कस्पेस में सेव हैं।"
             else "$maxSteps steps poore hue. Results terminal log aur workspace mein save hain."
+            saveRunHistory(c, goal, "done", maxSteps, finalSummary)
             onEvent(AgentStepEvent(maxSteps, maxSteps, "done", finalSummary))
             return finalSummary
         } finally {
             isRunning = false
+            pauseFlag = false
+            isPaused = false
         }
     }
 

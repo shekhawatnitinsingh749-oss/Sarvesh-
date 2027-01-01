@@ -1079,9 +1079,17 @@ object Actions {
                         "=IMG:${savedFile.absolutePath}$DETAIL_SEP${m("'$prompt' ka $kind ban gaya$gNote", "'$prompt' का $kind बन गया$gNote")}"
                     }
                 }
+                "memory_dashboard" -> {
+                    launch(c, Intent(c, MemoryDashboardActivity::class.java))
+                    "=" + m("Memory & Chat History dashboard khol diya!", "मेमोरी और चैट हिस्ट्री डैशबोर्ड खोल दिया!")
+                }
+                "privacy_security" -> {
+                    launch(c, Intent(c, PrivacySecurityActivity::class.java))
+                    "=" + m("Privacy & Security Audit dashboard khol diya!", "प्राइवेसी और सिक्योरिटी ऑडिट डैशबोर्ड खोल दिया!")
+                }
                 "agent_console" -> {
                     launch(c, Intent(c, AgentConsoleActivity::class.java))
-                    "=" + m("Antigravity Agent Console khol diya (18+ tools ready)!", "एंटिग्रैविटी एजेंट कंसोल खोल दिया!")
+                    "=" + m("Antigravity Agent Console khol diya (20+ tools ready)!", "एंटिग्रैविटी एजेंट कंसोल खोल दिया!")
                 }
                 "web_research" -> {
                     val q = a.optString("query").trim()
@@ -1252,7 +1260,9 @@ object Actions {
                         }
                     }
                     val sayOut = firstSay.ifBlank { m("'$name' routine chal gaya (${steps.size} steps)!", "'$name' रूटीन चल गया (${steps.size} स्टेप्स)!") }
-                    "=" + sayOut + DETAIL_SEP + logs.joinToString("\n")
+                    val detailOut = logs.joinToString("\n")
+                    Workflows.logRun(c, name, true, "${steps.size} steps completed")
+                    "=" + sayOut + DETAIL_SEP + detailOut
                 }
                 "back" -> if (acc?.back() == true) "ok" else off()
                 "home" -> if (acc?.home() == true) "ok" else off()

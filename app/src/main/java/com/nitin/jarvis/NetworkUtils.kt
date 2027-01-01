@@ -24,6 +24,17 @@ object NetworkUtils {
         }
     }
 
+    fun hasInternetCapability(c: Context): Boolean {
+        return try {
+            val cm = c.getSystemService(Context.CONNECTIVITY_SERVICE) as ConnectivityManager
+            val net = cm.activeNetwork ?: return false
+            val caps = cm.getNetworkCapabilities(net) ?: return false
+            caps.hasCapability(NetworkCapabilities.NET_CAPABILITY_INTERNET)
+        } catch (_: Exception) {
+            false
+        }
+    }
+
     fun isUnmeteredWifi(c: Context): Boolean {
         return try {
             val cm = c.getSystemService(Context.CONNECTIVITY_SERVICE) as ConnectivityManager

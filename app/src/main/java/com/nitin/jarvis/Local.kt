@@ -276,10 +276,12 @@ object Local {
             }
         }
 
-        // 4b. Immediate Duolingo / Matiks daily streak launch (when no clock time / schedule was matched)
+        // 4b. Immediate Duolingo / Matiks daily streak launch (skip pure informational questions like "duolingo kya hai")
         val hasDuo = hasSub("duolingo")
         val hasMat = hasSub("matiks")
-        if ((hasDuo || hasMat) && !hasSub("open_app") && !hasWord("uninstall", "delete")) {
+        val isQuestionAboutApp = hasWord("kya", "kaise", "kyun", "kaisa", "what", "how", "why", "review", "about", "क्या", "कैसे", "क्यों") &&
+            !hasWord("khelo", "khel", "play", "open", "kholo", "start", "streak", "strike", "puri", "poori", "खेलो", "खोलो")
+        if ((hasDuo || hasMat) && !isQuestionAboutApp && !hasSub("open_app") && !hasWord("uninstall", "delete")) {
             val apps = mutableListOf<String>()
             if (hasDuo) apps.add("duolingo")
             if (hasMat) apps.add("matiks")
@@ -319,7 +321,13 @@ object Local {
             return res(act("streak_play").put("apps", "current"), say = "")
         }
 
-        // 4c2. Antigravity Agent Console & Pocket Tools (Autonomous Loop, Preview, Web Research, URL Reader, Files, Grep, Safe Terminal, Goal Planner)
+        // 4c2. Antigravity Agent Console, v3.0 Dashboards & Pocket Tools
+        if (hasSub("memory dashboard", "memory manager", "meri memory", "chat history search", "मेमोरी डैशबोर्ड")) {
+            return res(act("memory_dashboard"), say = "")
+        }
+        if (hasSub("privacy dashboard", "security audit", "permission scan", "permission audit", "security dashboard", "सिक्योरिटी ऑडिट", "प्राइवेसी डैशबोर्ड")) {
+            return res(act("privacy_security"), say = "")
+        }
         if (hasSub("agent console", "antigravity", "tool hub", "agent mode", "agent tools", "tools kholo", "टूल बॉक्स", "एजेंट")) {
             return res(act("agent_console"), say = "")
         }
@@ -419,25 +427,26 @@ object Local {
             )) {
             return res(act("reel_scroll_stop"), say = "")
         }
-        val mentionsSocial = hasSub("instagram", "insta", "instragram", "youtube", "yt", "इंस्टाग्राम", "यूट्यूब")
-        val mentionsReelOrShort = hasSub("reel", "reels", "short", "shorts", "रील", "रील्स", "शॉर्ट", "शॉर्ट्स")
+        val mentionsSocial = hasWord("instagram", "insta", "instragram", "youtube", "yt", "इंस्टाग्राम", "यूट्यूब")
+        val mentionsReelOrShort = hasWord("reel", "reels", "short", "shorts", "रील", "रील्स", "शॉर्ट", "शॉर्ट्स")
         val mentionsGallery = hasSub("gallery", "galery", "galry", "gellery", "camera roll", "गैलरी")
-        val mentionsUploadOrPost = hasSub("upload", "post", "share", "daalo", "dalo", "lagao", "banao", "bana", "बनाओ", "डालो", "अपलोड", "पोस्ट", "शेयर")
-        if ((mentionsGallery && (mentionsSocial || mentionsReelOrShort || hasSub("video", "वीडियो"))) ||
-            (mentionsSocial && mentionsReelOrShort && mentionsUploadOrPost && !hasSub("scroll", "स्क्रॉल", "chalao", "चलाओ"))) {
-            val target = if (hasSub("youtube", "yt", "यूट्यूब") || (!hasSub("instagram", "insta", "instragram", "इंस्टाग्राम") && hasSub("short", "shorts", "शॉर्ट", "शॉर्ट्स"))) "youtube" else "instagram"
+        val mentionsUploadOrPost = hasWord("upload", "post", "share", "daalo", "dalo", "lagao", "banao", "bana", "बनाओ", "डालो", "अपलोड", "पोस्ट", "शेयर")
+        if ((mentionsGallery && (mentionsSocial || mentionsReelOrShort || hasWord("video", "वीडियो"))) ||
+            (mentionsSocial && mentionsReelOrShort && mentionsUploadOrPost && !hasWord("scroll", "स्क्रॉल", "chalao", "चलाओ"))) {
+            val target = if (hasWord("youtube", "yt", "यूट्यूब") || (!hasWord("instagram", "insta", "instragram", "इंस्टाग्राम") && hasWord("short", "shorts", "शॉर्ट", "शॉर्ट्स"))) "youtube" else "instagram"
             val autoLatest = hasSub("latest", "last", "aakhiri", "akhiri", "naya", "लेटेस्ट", "आखिरी", "नया")
             return res(act("share_video_to_app").put("target", target).put("auto_latest", autoLatest), say = "")
         }
         val mentionsScrollVerb = hasSub("scroll", "chalao", "chala", "swipe", "auto", "स्क्रॉल", "चलाओ", "स्वाइप")
         val isSingleReelMove = hasSub("next reel", "agli reel", "agla reel", "next short", "agla short", "agli short", "ek scroll", "ek baar", "अगली रील", "अगला शॉर्ट")
-        if ((mentionsReelOrShort && (mentionsScrollVerb || isSingleReelMove || mentionsSocial)) ||
-            (mentionsSocial && hasSub("scroll", "स्क्रॉल", "auto scroll"))) {
+        val isReelQuestion = hasWord("kya", "kaise", "kyun", "what", "how", "why", "क्या", "कैसे", "क्यों") && !hasSub("scroll", "स्क्रॉल", "chalao", "चलाओ")
+        if (!isReelQuestion && ((mentionsReelOrShort && (mentionsScrollVerb || isSingleReelMove)) ||
+            (mentionsSocial && hasSub("scroll", "स्क्रॉल", "auto scroll")))) {
             val app = when {
-                hasSub("youtube", "yt", "यूट्यूब") -> "youtube"
-                hasSub("instagram", "insta", "instragram", "इंस्टाग्राम") -> "instagram"
-                hasSub("short", "shorts", "शॉर्ट", "शॉर्ट्स") -> "youtube"
-                hasSub("reel", "reels", "रील", "रील्स") -> "instagram"
+                hasWord("youtube", "yt", "यूट्यूब") -> "youtube"
+                hasWord("instagram", "insta", "instragram", "इंस्टाग्राम") -> "instagram"
+                hasWord("short", "shorts", "शॉर्ट", "शॉर्ट्स") -> "youtube"
+                hasWord("reel", "reels", "रील", "रील्स") -> "instagram"
                 else -> "current"
             }
             val dir = if (hasWord("previous", "prev", "pichli", "pichla", "upar", "ऊपर", "पिछली", "पिछला")) "up" else "down"
@@ -729,8 +738,9 @@ object Local {
             val tapIt = hasSub("tap", "daba", "click", "select", "दबा", "क्लिक")
             return res(act("screen_qa").put("question", raw.trim()).put("tap_answer", tapIt), say = "")
         }
-        if (hasWord("scroll", "स्क्रॉल")) return res(act("scroll").put("dir", if (hasWord("up", "upar", "ऊपर")) "up" else "down"))
-        if (hasWord("tap", "click", "dabao", "press", "क्लिक", "टैप", "दबाओ")) {
+        val isGeneralQ = hasWord("kya", "kaise", "kyun", "kaisa", "kaisi", "what", "how", "why", "explain", "batao", "matlab", "क्या", "कैसे", "क्यों", "मतलब")
+        if (!isGeneralQ && hasWord("scroll", "स्क्रॉल")) return res(act("scroll").put("dir", if (hasWord("up", "upar", "ऊपर")) "up" else "down"))
+        if (!isGeneralQ && hasWord("tap", "click", "dabao", "press", "क्लिक", "टैप", "दबाओ")) {
             val q = rest(t, setOf("tap", "click", "dabao", "press", "button", "क्लिक", "टैप", "दबाओ", "बटन"))
             if (q.isNotBlank()) return res(act("click").put("text", q))
         }
@@ -760,8 +770,10 @@ object Local {
             if (cmd != null) return res(act("media").put("cmd", cmd))
         }
 
-        // 16. YouTube
-        if (t.contains("youtube")) {
+        // 16. YouTube (skip pure informational questions like "youtube se paise kaise kamaye")
+        val openWd = hasWord("open", "kholo", "khol", "खोलो", "खोल", "ओपन", "launch")
+        val searchW = hasWord("search", "सर्च", "dhundo", "dhoondo", "ढूंढो", "ढूँढो", "khojo", "खोजो")
+        if (t.contains("youtube") && (!isGeneralQ || openWd || searchW || hasWord("play", "chalao", "dikhao", "चलाओ", "दिखाओ"))) {
             val q = rest(t, setOf("youtube", "gaana", "गाना"))
             return if (q.isNotBlank()) res(act("youtube_search").put("query", q)) else res(act("open_app").put("name", "youtube"))
         }
@@ -773,29 +785,33 @@ object Local {
         }
 
         // 18. Web search
-        val searchW = hasWord("search", "सर्च", "dhundo", "dhoondo", "ढूंढो", "ढूँढो", "khojo", "खोजो")
-        val openWd = hasWord("open", "kholo", "khol", "खोलो", "खोल", "ओपन", "launch")
         if (searchW || (hasWord("google", "गूगल") && !openWd)) {
             val q = rest(t, setOf("google", "गूगल"))
             if (q.isNotBlank()) return res(act("web_search").put("query", q))
         }
 
-        // 19. Settings shortcuts
-        val pg = when {
-            hasWord("wifi", "wi-fi", "वाईफाई", "वाई-फाई") || hasSub("वाई फाई") -> "wifi"
-            hasWord("bluetooth", "ब्लूटूथ") -> "bluetooth"
-            hasWord("hotspot", "हॉटस्पॉट") -> "hotspot"
-            hasWord("location", "gps", "लोकेशन") -> "location"
-            hasWord("airplane", "एयरप्लेन") || hasSub("flight mode") -> "airplane"
-            hasWord("brightness", "display", "डिस्प्ले") -> "display"
-            hasSub("battery saver") -> "battery"
-            hasSub("sound setting") -> "sound"
-            else -> null
+        // 19. Settings shortcuts (require explicit action verb or short non-question phrase)
+        val hasSettingsIntent = openWd || hasWord("setting", "settings", "on", "off", "chalu", "band", "enable", "disable", "सेटिंग", "चालू", "बंद") ||
+            (ws.size <= 3 && !isGeneralQ && !hasWord("slow", "problem", "password", "issue"))
+        if (hasSettingsIntent) {
+            val pg = when {
+                hasWord("wifi", "wi-fi", "वाईफाई", "वाई-फाई") || hasSub("वाई फाई") -> "wifi"
+                hasWord("bluetooth", "ब्लूटूथ") -> "bluetooth"
+                hasWord("hotspot", "हॉटस्पॉट") -> "hotspot"
+                hasWord("location", "gps", "लोकेशन") -> "location"
+                hasWord("airplane", "एयरप्लेन") || hasSub("flight mode") -> "airplane"
+                hasWord("brightness", "display", "डिस्प्ले") -> "display"
+                hasSub("battery saver") -> "battery"
+                hasSub("sound setting") -> "sound"
+                else -> null
+            }
+            if (pg != null && !hasSub("hack")) return res(act("settings").put("page", pg))
         }
-        if (pg != null && !hasSub("hack")) return res(act("settings").put("page", pg))
 
-        // 20. Short direct call ("Ravi ko call", "9876543210 dial")
-        if ((callW || hasWord("dial")) && !hasTimeHint) {
+        // 20. Short direct call ("Ravi ko call", "9876543210 dial" — never trigger on "phone lena hai" or "call center job")
+        val phoneNotCall = hasWord("lena", "kharidna", "price", "rate", "center", "centre", "job", "battery", "camera", "screen", "kya", "kaise", "kyun", "number", "लेना", "खरीदना", "सेंटर", "जॉब", "क्या", "कैसे")
+        val explicitCallVerb = hasWord("call", "dial", "कॉल") || (hasWord("phone", "फोन") && hasWord("karo", "lagao", "mila", "milao", "do", "करो", "लगाओ", "मिलाओ"))
+        if (explicitCallVerb && !phoneNotCall && !hasTimeHint) {
             val d = t.filter { it.isDigit() || it == '+' }
             val target = if (d.count { it.isDigit() } >= 5) d else rest(t)
             if (target.isBlank() || target.split(' ').size > 3) return null
@@ -808,10 +824,13 @@ object Local {
         if (t == "home" || hasSub("home screen", "होम स्क्रीन") || t == "होम") return res(act("home"))
         if (hasWord("back", "wapas", "peeche", "वापस", "पीछे") && ws.size <= 3) return res(act("back"))
 
-        // 22. Open app
-        if (hasWord("open", "kholo", "khol", "खोलो", "खोल", "ओपन", "chalu", "चालू", "launch", "chalao", "चलाओ")) {
+        // 22. Open app (skip generic conversational fillers like "kuch naya chalao")
+        if (hasWord("open", "kholo", "khol", "खोलो", "खोल", "ओपन", "chalu", "चालू", "launch", "chalao", "चलाओ") && !isGeneralQ) {
             val nm = rest(t)
-            if (nm.isNotBlank() && nm.split(' ').size <= 3 && !hasWord("python", "kotlin", "java", "javascript", "git", "linux")) {
+            val badAppWords = setOf("kuch", "naya", "purana", "sab", "ye", "wo", "woh", "baat", "aaj", "kal")
+            val nmTokens = words(nm)
+            if (nm.isNotBlank() && nmTokens.size <= 3 && nmTokens.none { it in badAppWords } &&
+                !hasWord("python", "kotlin", "java", "javascript", "git", "linux")) {
                 return res(act("open_app").put("name", nm))
             }
         }

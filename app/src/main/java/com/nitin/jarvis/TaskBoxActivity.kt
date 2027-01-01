@@ -301,7 +301,7 @@ class TaskBoxActivity : Activity() {
         matBadgeTv.setTextColor(if (matDone) UiTheme.EMERALD else UiTheme.AMBER)
         matBadgeTv.background = UiTheme.round(this, if (matDone) UiTheme.EMERALD_BG else UiTheme.AMBER_BG, 10)
 
-        val hasKey = !(p.getString("key", "") ?: "").filter { !it.isWhitespace() }.isBlank()
+        val hasKey = SecureVault.getApiKey(this).isNotBlank()
         val aiReady = hasKey && NetworkUtils.brainMode(this) != NetworkUtils.MODE_OFFLINE
         val readyLine = "Acc: ${if (JarvisAccessibility.inst != null) "ON" else "OFF/DISC"}  •  HUD: ${if (Settings.canDrawOverlays(this)) "ON" else "OFF"}  •  Vision AI: ${if (aiReady) "READY" else "OFFLINE"}"
         pilotBanner.text = if (StreakPilot.isActive) {

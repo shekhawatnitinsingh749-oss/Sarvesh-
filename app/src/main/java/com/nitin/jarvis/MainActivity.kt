@@ -23,6 +23,7 @@ import android.speech.SpeechRecognizer
 import android.speech.tts.TextToSpeech
 import android.speech.tts.Voice
 import android.view.Gravity
+import android.view.HapticFeedbackConstants
 import android.view.View
 import android.view.WindowManager
 import android.view.inputmethod.EditorInfo
@@ -103,6 +104,8 @@ class MainActivity : Activity() {
     private var voiceUp = false
     private var warned = false
     private var modelBusy = false
+    private var lastModelNotice = ""
+    private var lastPausedReasonShown = -1
 
     private val p by lazy { getSharedPreferences("j", MODE_PRIVATE) }
     private val langs = listOf("hi", "hinglish", "en")
@@ -132,7 +135,7 @@ class MainActivity : Activity() {
     private fun refreshStatusPill() {
         val mode = NetworkUtils.brainMode(this)
         val online = NetworkUtils.isOnline(this)
-        val hasKey = !(p.getString("key", "") ?: "").isBlank()
+        val hasKey = SecureVault.getApiKey(this).isNotBlank()
         val away = p.getBoolean("away_mode", false)
         val (label, bg, fg) = when {
             away -> Triple("AWAY • DM", UiTheme.AMBER_BG, UiTheme.AMBER)
@@ -168,7 +171,7 @@ class MainActivity : Activity() {
             val aiLabel = when {
                 LlamaCppEngine.isReady() -> "Qwen2.5 Local"
                 NetworkUtils.brainMode(this) == NetworkUtils.MODE_OFFLINE -> "Built-in Offline"
-                NetworkUtils.isOnline(this) && !(p.getString("key", "") ?: "").isBlank() -> "Auto + Gemini"
+                NetworkUtils.isOnline(this) && SecureVault.getApiKey(this).isNotBlank() -> "Auto + Gemini"
                 else -> "Built-in Offline"
             }
             heroTelemetryTv.text = "RAM: ${h.availRamMb} MB free  •  Storage: $freeGb/$totalGb GB  •  Battery: $bat%  •  $net ($aiLabel)"
@@ -180,27 +183,50 @@ class MainActivity : Activity() {
         }
         if (::modelStatusTv.isInitialized) {
             val existing = ModelDownloadManager.existingValidModel(this)
+            val partBytes = ModelDownloadManager.partialDownloadBytes(this)
             val dlId = ModelDownloadManager.savedDownloadId(this)
             val dlState = if (dlId >= 0L) ModelDownloadManager.query(this, dlId) else null
+            val directActive = ModelDownloadManager.isDirectDownloading
             modelStatusTv.text = when {
-                modelBusy -> "Kaam chal raha hai…"
-                LlamaCppEngine.isReady() -> "Loaded: ${ModelDownloadManager.MODEL_NAME} (${LlamaCppEngine.shared?.contextSize} ctx)"
+                modelBusy -> lastModelNotice.ifBlank { "Kaam chal raha hai…" }
+                directActive -> ModelDownloadManager.directStatusText.ifBlank {
+                    "Downloading Qwen2.5… ${ModelDownloadManager.directProgressPercent()}%"
+                }
+                LlamaCppEngine.isReady() ->
+                    "Loaded: ${ModelDownloadManager.MODEL_NAME} (${LlamaCppEngine.shared?.contextSize} ctx) • Offline ready!"
                 dlState?.status == DownloadManager.STATUS_RUNNING || dlState?.status == DownloadManager.STATUS_PENDING ->
-                    "Downloading model… ${dlState.progress}%"
+                    "Downloading model… ${dlState.progress}% (${ModelDownloadManager.formatBytes(dlState.downloadedBytes)})"
+                dlState?.status == DownloadManager.STATUS_PAUSED ->
+                    ModelDownloadManager.pausedReasonText(dlState.reason)
+                dlState?.status == DownloadManager.STATUS_FAILED ->
+                    ModelDownloadManager.failedReasonText(dlState.reason)
                 existing != null && !LlamaCppEngine.nativeReady ->
-                    "GGUF mila (${ModelDownloadManager.modelSizeLabel(existing)}), native engine absent."
+                    "GGUF mila (${ModelDownloadManager.modelSizeLabel(existing)}), native engine error: ${LlamaCppEngine.nativeLoadError}"
                 existing != null ->
                     "GGUF ready (${ModelDownloadManager.modelSizeLabel(existing)}) • 'Load Local AI' dabao."
+                lastModelNotice.isNotBlank() -> lastModelNotice
+                partBytes > 0L ->
+                    "Download ruka hai: ${ModelDownloadManager.formatBytes(partBytes)} saved • 'Download' dabao resume ke liye."
                 !LlamaCppEngine.nativeReady ->
-                    "Built-in offline engine active (no native llama.cpp in this build)."
+                    "Native llama.cpp load nahi hua (${LlamaCppEngine.nativeLoadError.ifBlank { "absent" }}). Built-in offline engine active."
                 else ->
-                    "Model not installed. Built-in offline engine ready; download/import GGUF for open LLM chat."
+                    "Model not installed. 'Download' (Direct HTTPS, ~1.12 GB) ya 'Import .gguf' dabao."
             }
-            if (dlState?.status == DownloadManager.STATUS_RUNNING) {
-                dlProgress.visibility = View.VISIBLE
-                dlProgress.progress = dlState.progress
-            } else {
-                dlProgress.visibility = View.GONE
+            when {
+                directActive -> {
+                    dlProgress.visibility = View.VISIBLE
+                    dlProgress.isIndeterminate = ModelDownloadManager.directDownloadedBytes <= 0L
+                    dlProgress.progress = ModelDownloadManager.directProgressPercent()
+                }
+                dlState?.status == DownloadManager.STATUS_RUNNING || dlState?.status == DownloadManager.STATUS_PAUSED -> {
+                    dlProgress.visibility = View.VISIBLE
+                    dlProgress.isIndeterminate = false
+                    dlProgress.progress = dlState.progress
+                }
+                else -> {
+                    dlProgress.isIndeterminate = false
+                    dlProgress.visibility = View.GONE
+                }
             }
         }
         if (::autoDmBadgeTv.isInitialized) {
@@ -287,21 +313,41 @@ class MainActivity : Activity() {
 
     private fun startDownloadPolling() {
         stopDownloadPolling()
+        lastPausedReasonShown = -1
         dlPollRunnable = object : Runnable {
             override fun run() {
+                if (ModelDownloadManager.isDirectDownloading) {
+                    refreshLiveDashboard()
+                    uiHandler.postDelayed(this, 500L)
+                    return
+                }
                 val dlId = ModelDownloadManager.savedDownloadId(this@MainActivity)
-                if (dlId < 0L) return
+                if (dlId < 0L) {
+                    refreshLiveDashboard()
+                    stopDownloadPolling()
+                    return
+                }
                 val st = ModelDownloadManager.query(this@MainActivity, dlId)
                 refreshLiveDashboard()
                 when (st?.status) {
                     DownloadManager.STATUS_SUCCESSFUL -> {
                         val valid = ModelDownloadManager.validateDownloadedModel(this@MainActivity)
-                        if (valid != null) log("Model download & GGUF verify ho gaya! Settings > Load Local AI dabao.")
-                        else log("Download complete par GGUF validation fail hui. Dobara koshish karo.")
+                        if (valid != null) {
+                            modelNotice("Model download & GGUF verify ho gaya! Ab 'Load Local AI' dabao.")
+                        } else {
+                            modelNotice("Download complete par GGUF validation fail hui. Dobara koshish karo.")
+                        }
                         stopDownloadPolling()
                     }
+                    DownloadManager.STATUS_PAUSED -> {
+                        if (st.reason != lastPausedReasonShown) {
+                            lastPausedReasonShown = st.reason
+                            modelNotice(ModelDownloadManager.pausedReasonText(st.reason))
+                        }
+                        uiHandler.postDelayed(this, 1200L)
+                    }
                     DownloadManager.STATUS_FAILED -> {
-                        log("Model download fail hui (code ${st.reason}). Wi-Fi check karo ya local .gguf import karo.")
+                        modelNotice(ModelDownloadManager.failedReasonText(st.reason))
                         stopDownloadPolling()
                     }
                     else -> uiHandler.postDelayed(this, 1000L)
@@ -612,8 +658,8 @@ class MainActivity : Activity() {
 
     private fun save() {
         if (!::key.isInitialized) return
+        SecureVault.saveApiKey(this, key.text.toString())
         p.edit()
-            .putString("key", key.text.toString().filter { !it.isWhitespace() })
             .putString("msg", msg.text.toString().trim())
             .putBoolean("wake", wakeSw.isChecked)
             .putBoolean("always", alwaysSw.isChecked)
@@ -1116,14 +1162,16 @@ class MainActivity : Activity() {
         } else if (requestCode == REQ_IMPORT_GGUF && resultCode == RESULT_OK) {
             val uri = data?.data ?: return
             modelBusy = true
-            refreshLiveDashboard()
-            log("Importing local GGUF model…")
+            modelNotice("Local GGUF model import ho raha hai…")
             Thread {
                 val res = ModelDownloadManager.importFromUri(this, uri)
                 runOnUiThread {
                     modelBusy = false
-                    res.onSuccess { f -> log("Model import ho gaya (${ModelDownloadManager.modelSizeLabel(f)}). Ab 'Load Local AI' dabao.") }
-                        .onFailure { e -> log("Import fail: ${e.message}") }
+                    res.onSuccess { f ->
+                        modelNotice("Model import ho gaya (${ModelDownloadManager.modelSizeLabel(f)}). Ab 'Load Local AI' dabao.")
+                    }.onFailure { e ->
+                        modelNotice("Import fail: ${e.message}")
+                    }
                     refreshLiveDashboard()
                 }
             }.start()
@@ -1222,6 +1270,199 @@ class MainActivity : Activity() {
         return card
     }
 
+    private fun modelNotice(text: String, toast: Boolean = true, persist: Boolean = true) {
+        lastModelNotice = text
+        if (::modelStatusTv.isInitialized) modelStatusTv.text = text
+        if (persist) log(text)
+        if (toast) Toast.makeText(applicationContext, text, Toast.LENGTH_LONG).show()
+    }
+
+    private fun showModelDialog(title: String, message: String, posLabel: String = "OK", onPos: (() -> Unit)? = null, negLabel: String? = null, onNeg: (() -> Unit)? = null) {
+        if (isFinishing || isDestroyed) return
+        val b = AlertDialog.Builder(this).setTitle(title).setMessage(message)
+        if (onPos != null) b.setPositiveButton(posLabel) { _, _ -> onPos() }
+        else b.setPositiveButton(posLabel, null)
+        if (negLabel != null) b.setNegativeButton(negLabel) { _, _ -> onNeg?.invoke() }
+        b.show()
+    }
+
+    private fun openGgufPicker() {
+        try {
+            startActivityForResult(Intent(Intent.ACTION_OPEN_DOCUMENT).apply {
+                addCategory(Intent.CATEGORY_OPENABLE); type = "*/*"
+            }, REQ_IMPORT_GGUF)
+        } catch (_: Exception) {
+            modelNotice("File picker nahi khula.")
+        }
+    }
+
+    private fun startQwenDownload(forceMobileData: Boolean = false) {
+        save()
+        if (forceMobileData && ::wifiOnlySw.isInitialized) {
+            wifiOnlySw.isChecked = false
+            p.edit().putBoolean("wifi_only_dl", false).apply()
+        }
+        val wifiOnly = if (forceMobileData) false else if (::wifiOnlySw.isInitialized) wifiOnlySw.isChecked else false
+        lastModelNotice = ""
+        val res = ModelDownloadManager.startDirectDownload(
+            context = this,
+            wifiOnly = wifiOnly,
+            onProgress = { pct, downloaded, _, _, status ->
+                runOnUiThread {
+                    if (isFinishing || isDestroyed) return@runOnUiThread
+                    if (::modelStatusTv.isInitialized) modelStatusTv.text = status
+                    if (::dlProgress.isInitialized) {
+                        dlProgress.visibility = View.VISIBLE
+                        dlProgress.isIndeterminate = downloaded <= 0L
+                        dlProgress.progress = pct
+                    }
+                }
+            },
+            onFinished = { result ->
+                runOnUiThread {
+                    stopDownloadPolling()
+                    result.onSuccess { file ->
+                        val msg = "Qwen2.5 download & GGUF verify ho gaya (${ModelDownloadManager.modelSizeLabel(file)})!"
+                        modelNotice(msg)
+                        showModelDialog(
+                            title = "Model Ready!",
+                            message = "$msg\n\nAb 'Load Local AI' dabakar offline chat chalu karein.",
+                            posLabel = "Load Local AI",
+                            onPos = { promptLoadLocalAi() },
+                            negLabel = "Baad mein"
+                        )
+                    }.onFailure { err ->
+                        val msg = err.message ?: "Download fail hui."
+                        modelNotice(msg)
+                        if (!isFinishing && !isDestroyed) {
+                            showModelDialog(
+                                title = "Qwen Download Ruka",
+                                message = "$msg\n\nRetry ke liye 'Download' dabao — jahan ruka tha wahin se resume hoga.",
+                                posLabel = "Retry / Resume",
+                                onPos = { startQwenDownload(forceMobileData = false) },
+                                negLabel = "Band karein"
+                            )
+                        }
+                    }
+                    if (!isFinishing && !isDestroyed) refreshLiveDashboard()
+                }
+            }
+        )
+        res.onSuccess {
+            modelNotice("Direct HTTPS download shuru ho gayi (~1.04 GB). Screen par % aur MB dikhega.", toast = true, persist = true)
+            startDownloadPolling()
+        }.onFailure { e ->
+            if (e is WifiOnlyDownloadException) {
+                modelNotice(e.message ?: "Wi-Fi ka wait kar raha hai.", toast = true, persist = false)
+                showModelDialog(
+                    title = "Sirf Wi-Fi Mode ON Hai",
+                    message = "Abhi Mobile Data chal raha hai aur 'Sirf Wi-Fi par' switch ON hai.\n\nModel size ~1.04 GB (1.12 GB) hai. Kya abhi Mobile Data se download shuru karein?",
+                    posLabel = "Mobile Data se Download",
+                    onPos = { startQwenDownload(forceMobileData = true) },
+                    negLabel = "Cancel"
+                )
+            } else {
+                val msg = e.message ?: "Download error"
+                modelNotice(msg)
+                showModelDialog("Download Start Nahi Hui", msg)
+            }
+        }
+        refreshLiveDashboard()
+    }
+
+    private fun promptLoadLocalAi() {
+        if (modelBusy) {
+            modelNotice("Abhi model ka kaam chal raha hai, thoda ruk jao.", toast = true, persist = false)
+            return
+        }
+        if (LlamaCppEngine.isReady()) {
+            val msg = "Local AI pehle se loaded hai (${LlamaCppEngine.shared?.contextSize} ctx). Seedha chat karein!"
+            modelNotice(msg, toast = true, persist = false)
+            refreshLiveDashboard()
+            return
+        }
+        val h = ModelDownloadManager.deviceHealth(this)
+        val file = ModelDownloadManager.existingValidModel(this)
+        val check = ModelDownloadManager.evaluateLoadPreconditions(
+            nativeReady = LlamaCppEngine.nativeReady,
+            nativeError = LlamaCppEngine.nativeLoadError,
+            hasModelFile = file != null,
+            availRamMb = h.availRamMb,
+            lowMemory = h.lowMemory,
+            requestedCtx = selectedCtx()
+        )
+        if (check.missingNative) {
+            val info = "Build native flag: ${BuildConfig.LLAMA_NATIVE_ENABLED}\nABI: ${Build.SUPPORTED_ABIS.joinToString(", ")}\n${check.hardBlock}"
+            modelNotice(check.hardBlock ?: "Native llama.cpp ready nahi hai.")
+            showModelDialog("Native Engine Issue", info)
+            refreshLiveDashboard()
+            return
+        }
+        if (check.missingModel || file == null) {
+            val partBytes = ModelDownloadManager.partialDownloadBytes(this)
+            val extra = if (partBytes > 0L) "\n\nAdhoora download mila: ${ModelDownloadManager.formatBytes(partBytes)} saved (resume ho jayega)." else ""
+            val msg = "Qwen2.5 GGUF model abhi phone mein nahi hai.$extra"
+            modelNotice(msg, toast = true, persist = false)
+            showModelDialog(
+                title = "Model Download Zaroori Hai",
+                message = "$msg\n\nPehle 'Download Qwen2.5' ya 'Import .gguf' dabao.",
+                posLabel = if (partBytes > 0L) "Resume Download" else "Download Qwen2.5",
+                onPos = { startQwenDownload() },
+                negLabel = "Import .gguf",
+                onNeg = { openGgufPicker() }
+            )
+            refreshLiveDashboard()
+            return
+        }
+        if (check.hardBlock != null) {
+            modelNotice(check.hardBlock)
+            showModelDialog("Local AI Load Nahi Ho Saka", check.hardBlock)
+            refreshLiveDashboard()
+            return
+        }
+        if (check.warning != null) {
+            modelNotice(check.warning, toast = false, persist = false)
+            showModelDialog(
+                title = "Free RAM Kam Hai",
+                message = check.warning,
+                posLabel = "Load Anyway (${check.recommendedCtx} ctx)",
+                onPos = { executeLocalAiLoad(file, check.recommendedCtx) },
+                negLabel = "Cancel"
+            )
+            return
+        }
+        executeLocalAiLoad(file, check.recommendedCtx)
+    }
+
+    private fun executeLocalAiLoad(file: java.io.File, ctx: Int) {
+        modelBusy = true
+        modelNotice("Qwen2.5 load ho raha hai ($ctx ctx)… 5–15 sec rukna.", toast = true, persist = false)
+        refreshLiveDashboard()
+        Thread {
+            try {
+                val eng = LlamaCppEngine()
+                kotlinx.coroutines.runBlocking { eng.load(file, ctx) }
+                LlamaCppEngine.shared = eng
+                runOnUiThread {
+                    lastModelNotice = ""
+                    modelNotice("Local AI loaded ($ctx ctx)! Airplane mode mein bhi chalega.")
+                    showModelDialog("Local AI Ready!", "Qwen2.5 ($ctx ctx) successfully load ho gaya. Ab offline / airplane mode mein bhi AI chat kaam karegi!")
+                }
+            } catch (t: Throwable) {
+                val msg = "Load fail: ${t.message ?: t.javaClass.simpleName}"
+                runOnUiThread {
+                    modelNotice(msg)
+                    showModelDialog("Local AI Load Fail", "$msg\n\nBaaki apps band karke 1024 ctx par dobara try karein.")
+                }
+            } finally {
+                runOnUiThread {
+                    modelBusy = false
+                    refreshLiveDashboard()
+                }
+            }
+        }.start()
+    }
+
     private fun actionBtn(label: String, bg: Int = UiTheme.SOFT_RED, tc: Int = UiTheme.INK, onClick: () -> Unit): Button =
         Button(this).apply {
             text = label
@@ -1231,7 +1472,10 @@ class MainActivity : Activity() {
             background = if (bg == UiTheme.RED) UiTheme.gradientRound(this@MainActivity, UiTheme.RED_LIGHT, UiTheme.RED, 13)
             else UiTheme.round(this@MainActivity, bg, 13)
             setPadding(dp(10), 0, dp(10), 0)
-            setOnClickListener { onClick() }
+            setOnClickListener {
+                it.performHapticFeedback(HapticFeedbackConstants.VIRTUAL_KEY)
+                onClick()
+            }
         }
 
     private fun twoCol(parent: LinearLayout, left: View, right: View) {
@@ -1250,9 +1494,11 @@ class MainActivity : Activity() {
 
     override fun onCreate(b: Bundle?) {
         super.onCreate(b)
+        val darkMode = p.getBoolean("dark_theme", true)
+        UiTheme.applyPalette(darkMode)
         WindowCompat.getInsetsController(window, window.decorView).apply {
-            isAppearanceLightStatusBars = true
-            isAppearanceLightNavigationBars = true
+            isAppearanceLightStatusBars = !darkMode
+            isAppearanceLightNavigationBars = !darkMode
         }
         @Suppress("DEPRECATION")
         window.statusBarColor = UiTheme.BG
@@ -1704,13 +1950,18 @@ class MainActivity : Activity() {
         )
 
         // === 7. OFFLINE AI MODEL (Qwen2.5 1.5B) ===
-        val cModel = studioCard(sp, R.drawable.ic_cpu, "Offline AI Model (Qwen2.5 1.5B)", "6 GB RAM / 128 GB profile • GGUF local")
-        modelStatusTv = TextView(this).apply { textSize = 12f; setTextColor(UiTheme.INK); cModel.addView(this) }
+        val cModel = studioCard(sp, R.drawable.ic_cpu, "Offline AI Model (Qwen2.5 1.5B)", "Direct HTTPS (Resumable) • ~1.04 GB (Apache-2.0)")
+        modelStatusTv = TextView(this).apply {
+            textSize = 12f
+            setTextColor(UiTheme.INK)
+            setPadding(0, dp(2), 0, dp(4))
+            cModel.addView(this)
+        }
         dlProgress = ProgressBar(this, null, android.R.attr.progressBarStyleHorizontal).apply {
             max = 100; visibility = View.GONE
             cModel.addView(this, LinearLayout.LayoutParams(-1, dp(8)).apply { topMargin = dp(6) })
         }
-        val (wfRow, wfSw) = UiTheme.switchRow(this, "Download sirf Wi-Fi par", "Model size ~1.12 GB (Apache-2.0)", p.getBoolean("wifi_only_dl", true)) {
+        val (wfRow, wfSw) = UiTheme.switchRow(this, "Download sirf Wi-Fi par", "OFF = Mobile Data aur Wi-Fi dono par chalega", p.getBoolean("wifi_only_dl", false)) {
             p.edit().putBoolean("wifi_only_dl", it).apply()
         }
         wifiOnlySw = wfSw; cModel.addView(wfRow)
@@ -1719,49 +1970,53 @@ class MainActivity : Activity() {
         })
         twoCol(cModel,
             actionBtn("Download", UiTheme.RED, UiTheme.WHITE) {
-                save()
-                ModelDownloadManager.startDownload(this, wifiOnlySw.isChecked)
-                    .onSuccess { log("Model download shuru ho gayi (~1.12 GB)."); startDownloadPolling() }
-                    .onFailure { e -> log(e.message ?: "Download error") }
-                refreshLiveDashboard()
+                startQwenDownload()
             },
             actionBtn("Import .gguf") {
-                try {
-                    startActivityForResult(Intent(Intent.ACTION_OPEN_DOCUMENT).apply {
-                        addCategory(Intent.CATEGORY_OPENABLE); type = "*/*"
-                    }, REQ_IMPORT_GGUF)
-                } catch (_: Exception) { log("File picker nahi khula") }
+                openGgufPicker()
             }
         )
         twoCol(cModel,
             actionBtn("Load Local AI", UiTheme.EMERALD, UiTheme.WHITE) {
-                val block = ModelDownloadManager.canLoadSafely(this)
-                if (block != null) { log(block); refreshLiveDashboard(); return@actionBtn }
-                val file = ModelDownloadManager.existingValidModel(this)
-                if (file == null) { log("Valid GGUF model nahi mila."); return@actionBtn }
-                if (LlamaCppEngine.isReady()) { log("Local AI pehle se loaded hai."); return@actionBtn }
-                modelBusy = true; refreshLiveDashboard()
-                val ctx = selectedCtx()
-                Thread {
-                    try {
-                        val eng = LlamaCppEngine()
-                        kotlinx.coroutines.runBlocking { eng.load(file, ctx) }
-                        LlamaCppEngine.shared = eng
-                        runOnUiThread { log("Local AI loaded! Airplane mode ready.") }
-                    } catch (e: Exception) {
-                        runOnUiThread { log("Load fail: ${e.message}") }
-                    } finally {
-                        runOnUiThread { modelBusy = false; refreshLiveDashboard() }
-                    }
-                }.start()
+                promptLoadLocalAi()
             },
-            actionBtn("Unload AI") { LlamaCppEngine.unloadShared(); refreshLiveDashboard(); log("Local AI unload ho gaya.") }
+            actionBtn("Unload AI") {
+                if (!LlamaCppEngine.isReady()) {
+                    modelNotice("Local AI abhi loaded nahi hai.", toast = true, persist = false)
+                } else {
+                    LlamaCppEngine.unloadShared()
+                    lastModelNotice = ""
+                    modelNotice("Local AI unload ho gaya.", toast = true, persist = true)
+                }
+                refreshLiveDashboard()
+            }
         )
         twoCol(cModel,
-            actionBtn("Cancel Download") { ModelDownloadManager.cancelDownload(this); stopDownloadPolling(); refreshLiveDashboard() },
+            actionBtn("Cancel Download") {
+                val active = ModelDownloadManager.isDirectDownloading || ModelDownloadManager.savedDownloadId(this) >= 0L
+                ModelDownloadManager.cancelDownload(this)
+                stopDownloadPolling()
+                if (active) {
+                    modelNotice("Download cancel/pause kar di gayi.", toast = true, persist = false)
+                } else {
+                    modelNotice("Koi download abhi chal nahi rahi hai.", toast = true, persist = false)
+                }
+                refreshLiveDashboard()
+            },
             actionBtn("Delete Model") {
                 AlertDialog.Builder(this).setTitle("Model delete karein?")
-                    .setPositiveButton("Delete") { _, _ -> ModelDownloadManager.deleteModel(this); refreshLiveDashboard() }
+                    .setMessage("Downloaded Qwen2.5 file aur adhoori .part file dono delete ho jayengi.")
+                    .setPositiveButton("Delete") { _, _ ->
+                        val removed = ModelDownloadManager.deleteModel(this)
+                        stopDownloadPolling()
+                        lastModelNotice = ""
+                        modelNotice(
+                            if (removed) "Model aur temp files delete ho gayi." else "Delete karne ke liye koi model file nahi mili.",
+                            toast = true,
+                            persist = false
+                        )
+                        refreshLiveDashboard()
+                    }
                     .setNegativeButton("Cancel", null).show()
             }
         )
@@ -1928,26 +2183,57 @@ class MainActivity : Activity() {
         )
 
         // === 9. NOTES, MEMORY & TASKS ===
-        val cMem = studioCard(sp, R.drawable.ic_note, "Notes, Tasks & Auto-DM Log")
+        val cMem = studioCard(sp, R.drawable.ic_note, "Notes, Memory Hub & Tasks")
         memCountTv = TextView(this).apply { textSize = 12f; setTextColor(UiTheme.MUTED); cMem.addView(this) }
+        twoCol(cMem,
+            actionBtn("Memory Hub", UiTheme.RED, UiTheme.WHITE) { startActivity(Intent(this, MemoryDashboardActivity::class.java)) },
+            actionBtn("Privacy & Audit", UiTheme.EMERALD, UiTheme.WHITE) { startActivity(Intent(this, PrivacySecurityActivity::class.java)) }
+        )
         twoCol(cMem,
             actionBtn("Notes Dekho") { showChat(); process("mere notes dikhao") },
             actionBtn("Tasks Dekho") { showChat(); process("mere tasks dikhao") }
         )
         twoCol(cMem,
             actionBtn("Clear Notes") { MemoryStore.clearNotes(this); refreshLiveDashboard() },
-            actionBtn("Clear Tasks") { Tasks.clear(this); refreshLiveDashboard() }
+            actionBtn("Routine Logs") {
+                val logs = Workflows.loadLogs(this)
+                AlertDialog.Builder(this)
+                    .setTitle("Automation Execution Logs")
+                    .setMessage(if (logs.isEmpty()) "Abhi koi routine run log nahi hai." else logs.take(12).joinToString("\n\n"))
+                    .setPositiveButton("OK", null).show()
+            }
         )
+        cMem.addView(UiTheme.switchRow(this, "Futuristic Dark Theme", "Restart screen immediately on toggle", p.getBoolean("dark_theme", true)) { dark ->
+            p.edit().putBoolean("dark_theme", dark).apply()
+            UiTheme.applyPalette(dark)
+            recreate()
+        }.first)
 
         // === 10. PERMISSIONS HEALTH & SERVICE ===
         val cSvc = studioCard(sp, R.drawable.ic_shield, "Permissions & Background Service", "Live health status")
         permListBox = LinearLayout(this).apply { orientation = LinearLayout.VERTICAL; cSvc.addView(this) }
-        val (wkRow, wkS) = UiTheme.switchRow(this, "Wake Word: Hello Sarvesh", "Background mein naam bolkar jagao", p.getBoolean("wake", false)) {
+        val (mgRow, _) = UiTheme.switchRow(this, "Reel / Video Audio Guard", "Reel/YouTube chalte waqt mic band (awaj mute nahi hogi)", p.getBoolean("media_guard", true)) {
+            p.edit().putBoolean("media_guard", it).apply()
+            if (it) startSvc("START")
+        }
+        cSvc.addView(mgRow)
+        val (wkRow, wkS) = UiTheme.switchRow(this, "Strict Wake Word: Sarvesh / Jarvis", "Sirf shuru mein 'Hello Sarvesh' / 'Hey Jarvis' par suno", p.getBoolean("wake", false)) {
             p.edit().putBoolean("wake", it).apply()
         }
         wakeSw = wkS; cSvc.addView(wkRow)
-        val (alRow, alS) = UiTheme.switchRow(this, "Always Listening", "Bina wake word ke bhi command suno", p.getBoolean("always", false)) {
-            p.edit().putBoolean("always", it).apply()
+        val (alRow, alS) = UiTheme.switchRow(this, "Always Listening (Risky)", "OFF rakhein — ON par TV/Reel ki baat bhi sun sakta hai", p.getBoolean("always", false)) { on ->
+            if (on) {
+                AlertDialog.Builder(this)
+                    .setTitle("Always Listening ON karein?")
+                    .setMessage("Isse bina 'Sarvesh' bole bhi mic sunega aur TV ya aas-paas ke logon ki baat maan sakta hai. Behtar hai sirf 'Strict Wake Word' ON rakhein.")
+                    .setPositiveButton("Phir bhi ON") { _, _ -> p.edit().putBoolean("always", true).apply() }
+                    .setNegativeButton("OFF rakhein (Safe)") { _, _ ->
+                        alwaysSw.isChecked = false
+                        p.edit().putBoolean("always", false).apply()
+                    }.show()
+            } else {
+                p.edit().putBoolean("always", false).apply()
+            }
         }
         alwaysSw = alS; cSvc.addView(alRow)
         twoCol(cSvc,
@@ -1977,11 +2263,11 @@ class MainActivity : Activity() {
             }
         )
 
-        // === 11. OPTIONAL GEMINI API KEY ===
-        val cApi = studioCard(sp, R.drawable.ic_key, "Optional Gemini API Key", "Zaroori nahi — sirf online cloud AI ke liye")
+        // === 11. OPTIONAL GEMINI API KEY (ENCRYPTED VAULT) ===
+        val cApi = studioCard(sp, R.drawable.ic_key, "Optional Gemini API Key", "Encrypted via AndroidKeyStore AES-256-GCM")
         key = EditText(this).apply {
             hint = "AIza... (optional)"
-            setText(p.getString("key", "") ?: "")
+            setText(SecureVault.getApiKey(this@MainActivity))
             setTextColor(UiTheme.INK); setHintTextColor(UiTheme.MUTED)
             background = UiTheme.round(this@MainActivity, UiTheme.BG, 12, UiTheme.BORDER, 1)
             setPadding(dp(12), dp(10), dp(12), dp(10))
@@ -1989,7 +2275,7 @@ class MainActivity : Activity() {
         }
         cApi.addView(actionBtn("Key Check", UiTheme.AMBER, UiTheme.WHITE) {
             save()
-            val k = p.getString("key", "") ?: ""
+            val k = SecureVault.getApiKey(this)
             showChat(); log("Key check chal raha hai…")
             Thread { val r = Brain.check(k); runOnUiThread { log(r) } }.start()
         }, LinearLayout.LayoutParams(-1, dp(40)).apply { topMargin = dp(8) })
@@ -2001,6 +2287,8 @@ class MainActivity : Activity() {
         }
         val chipRow = LinearLayout(this).apply { orientation = LinearLayout.HORIZONTAL }
         val chips = listOf(
+            "Memory Hub" to "memory dashboard kholo",
+            "Privacy" to "security audit karo",
             "Guard" to "anti theft guard",
             "Location" to "meri location batao",
             "Upwork Mail" to "mail mein saare upwork ke email lakar do",
@@ -2177,13 +2465,16 @@ class MainActivity : Activity() {
         refreshStatusPill()
         startBannerPoll()
         Thread { Match.warmApps(this) }.start()
-        if (ModelDownloadManager.savedDownloadId(this) >= 0L && ModelDownloadManager.existingValidModel(this) == null) {
+        if (ModelDownloadManager.isDirectDownloading || (ModelDownloadManager.savedDownloadId(this) >= 0L && ModelDownloadManager.existingValidModel(this) == null)) {
             startDownloadPolling()
         }
     }
 
     override fun onResume() {
         super.onResume()
+        if (ModelDownloadManager.isDirectDownloading && dlPollRunnable == null) {
+            startDownloadPolling()
+        }
         if (::settings.isInitialized && settings.visibility == View.VISIBLE) {
             refreshLiveDashboard()
         } else {

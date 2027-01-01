@@ -1,8 +1,34 @@
-# Sarvesh v2.9.5 — Human Companion & Offline-First Android Assistant
+# Sarvesh v3.0.0 — Master AI Assistant & Offline-First Android OS Agent
 
-Sarvesh v2.9.5 ek **offline-first human-style Android PA** hai jo **phone unlock greeting**, **Email / Apna / WorkIndia / Naukri / LinkedIn / Indeed / Internshala local digest**, **opt-in Front Camera Mirror Eye (`HumanVisionActivity`)**, Task Box & Daily Streaks (Duolingo/Matiks), independent Floating Edge Sidebar, Nano Banana 2 + Offline HD Image Studio, VoiceFix Hinglish ASR, WhatsApp auto-send, Spotify auto-play, AI chat co-pilot, `SelfConfig` rules, aur optional on-device `llama.cpp` (Qwen2.5 1.5B GGUF) ko ek **Red & Light Studio UI** mein jodta hai.
+Sarvesh v3.0.0 ek **futuristic dark-mode, offline-first personal AI assistant** hai jo **strict Jarvis wake-word + Reel/Video Audio Guard**, **resumable Qwen2.5 1.5B local GGUF downloader (16 KB aligned `libsarvesh_llama.so`)**, **hardware-backed `AndroidKeyStore` AES-256-GCM API key vault (`SecureVault`)**, **multi-model complexity router (`ModelRouter`)**, **autonomous ReAct `AgentLoop` (Pause/Resume + History + auto-backups + code review + GitHub repo inspector)**, **searchable categorized Memory Hub**, **defensive Security & Permission Audit Dashboard**, **Human Companion PA**, **Task Box & StreakPilot**, **SocialPilot Reels/Shorts**, **Creator Studio**, **Voice/Bluetooth Studio**, aur **Plugins** ko ek modular Android app mein jodta hai.
 
-## New in v2.9.5 (Human Companion Mode — Unlock PA, Job/Email Digest & Mirror Eye)
+## New in v3.0.0 (Master AI Upgrade + Qwen & Reel-Guard Fixes)
+
+- **Qwen2.5 Direct HTTPS Resumable Downloader & `Load Local AI` Fixes (`ModelDownloadManager.kt`, `MainActivity.kt`, `LocalInferenceEngine.kt`, `CMakeLists.txt`):**
+  - Replaced stall-prone Android `DownloadManager` default with in-app **resumable HTTPS streaming** (manual 301/302/303/307/308 cross-host redirect handling for HuggingFace `xet-bridge-us`, HTTP `Range` `.part` resume, `PARTIAL_WAKE_LOCK`, live `% / MB / MB/s` progress, GGUF header verification).
+  - Fixed silent Settings button feedback — every button (`Download`, `Import .gguf`, `Load Local AI`, `Unload AI`, `Cancel`, `Delete`) now updates `modelStatusTv`, shows a Toast, and pops actionable `AlertDialog`s (`Resume`, `Mobile Data override`, `Load Anyway (512 ctx)` on medium-low RAM).
+  - Default `wifi_only_dl = false` so mobile-data users don't silently hang on Wi-Fi wait.
+  - Added `target_link_options("-Wl,-z,max-page-size=16384")` in `CMakeLists.txt` for Android 15/16 16 KB page-size compatibility and captured `LlamaCppEngine.nativeLoadError`.
+- **Jarvis Strict Wake Word & Reel/Video Audio Guard (`VoiceGate.kt`, `JarvisService.kt`, `VoiceFix.kt`, `Local.kt`):**
+  - **Reel / Video Audio Guard (ON by default):** pauses background `SpeechRecognizer` and releases Bluetooth SCO while `isMusicActive == true` or foreground app is Instagram/YouTube/Spotify/video players so Reel audio never mutes/ducks and Reel speakers are never obeyed.
+  - **Strict Start-of-Utterance Wake Gate:** background listening only triggers on explicit prefix (`"Hello Sarvesh"`, `"Hey Jarvis"`, `"Sarvesh ..."`, `"hey service ..."`), never mid-sentence video speech. Expiring 10s `commandModeUntil` + short 8s follow-up only when Sarvesh actually asked a question.
+  - Fixed `Local.kt` misrouting (`yt`/`insta` word boundaries so `"python"`/`"install"` never misfire; informational questions don't hijack into `reel_scroll`, `streak_play`, `settings`, `call`, or `open_app`).
+  - *Honest note:* Android's standard `SpeechRecognizer` does not expose raw PCM audio for forensic speaker voiceprint matching; strict wake prefix + Reel Audio Guard + explicit mic override is the reliable, non-root solution.
+- **Multi-Model Router & Encrypted Vault (`ModelRouter.kt`, `SecureVault.kt`):**
+  - Classifies query complexity (`FAST_LOCAL` / `LOCAL_LLM` / `GEMINI_LITE` / `GEMINI_PRO` / `VISION_GEMINI`) with automatic fallback and zero hardcoded keys.
+  - Encrypts optional Gemini API key using **`AndroidKeyStore` AES-256-GCM** with transparent migration from legacy plaintext preferences and automatic log redaction.
+- **Autonomous `AgentLoop` v2, Backups, Code Review & GitHub Browser (`AgentLoop.kt`, `AgentTools.kt`, `AgentConsoleActivity.kt`):**
+  - Added **Pause / Resume**, **persistent Task History**, transient error retry, automatic `.bak` backups before `ws_write`/`ws_replace`/`rm` (`restore <file>`), static `review <file>` security/bug scanner, read-only public `gh <owner/repo>` repo browser, and persistent `research` history.
+- **Advanced Memory Hub (`MemoryStore.kt`, `ChatStore.kt`, `MemoryDashboardActivity.kt`):**
+  - Categorized memories (`note`, `preference`, `fact`, `project`), search, add/edit/delete, export, privacy toggle (`memory_enabled`), keyword-relevant context retrieval, and timestamped searchable chat history.
+- **Defensive Cybersecurity & Privacy Hub (`SecurityAuditor.kt`, `PrivacySecurityActivity.kt`):**
+  - Real `PackageManager` installed-app permission risk scanner (SMS + Overlay/APK-Install/Mic/Camera/GPS combos), AES-256-GCM vault migration/wipe, network/HTTPS posture, and safe legal cybersecurity lab guide.
+- **Workflow Automation Conditions & Execution Logs (`Workflows.kt`):**
+  - Conditional evaluator (`battery<30`, `battery>80`, `charging`, `offline`, `online`, `night`, `morning`) and persistent routine execution logs.
+- **Futuristic Obsidian Dark Theme (`UiWidgets.kt`, `MainActivity.kt`):**
+  - Default **Obsidian Dark** (`#080C14` / `#101725` cards / Crimson `#E11D48` + Cyan `#22D3EE` accents) with a live **Dark / Light Theme toggle** in Settings!
+
+## Previous in v2.9.5 (Human Companion Mode — Unlock PA, Job/Email Digest & Mirror Eye)
 
 - **Phone Unlock Human Greeting (`JarvisService` + `DailyBrief.kt`)**
   - Phone unlock (`ACTION_USER_PRESENT`) hote hi time-of-day human greeting (`Good morning` / `Dopahar ho gayi — khana khaya?` / `Dinner hua?`) + unread **Emails**, **Apna**, **WorkIndia**, **Naukri**, **Indeed**, **LinkedIn**, **Internshala** counts aur pending **Duolingo/Matiks** streaks bolta aur heads-up notification deta hai.

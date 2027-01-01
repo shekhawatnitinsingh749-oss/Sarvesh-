@@ -56,10 +56,15 @@ class LlamaCppEngine : LocalInferenceEngine {
     private external fun nativeRelease(handle: Long)
 
     companion object {
+        var nativeLoadError: String = ""
+            private set
+
         val nativeReady: Boolean = try {
             System.loadLibrary("sarvesh_llama")
+            nativeLoadError = ""
             true
-        } catch (_: UnsatisfiedLinkError) {
+        } catch (t: Throwable) {
+            nativeLoadError = "${t.javaClass.simpleName}: ${t.message ?: "loadLibrary failed"}"
             false
         }
 
@@ -88,7 +93,7 @@ class LlamaCppEngine : LocalInferenceEngine {
             }
             val sb = StringBuilder()
             sb.append("<|im_start|>system\n")
-            sb.append("Tum Sarvesh V2.9.9 (Antigravity Edition) ho, Nitin ka offline-first Android AI agent. ")
+            sb.append("Tum Sarvesh V${BuildConfig.VERSION_NAME} (Antigravity Edition) ho, Nitin ka offline-first Android AI agent. ")
             sb.append("Seedha, sahi aur chhota jawab do. Tumhare paas real StreakPilot game auto-player, Voice/Video/Image Creator, Plugins, Web Search, File Workspace aur VIP Alerts tools hain — game khelne se kabhi mana mat karo! ")
             sb.append("Kabhi jhoot mat kaho ki kaam ho chuka jab tak app na kare. Illegal hacking ya malware mein madad mat karo; legal lab (DVWA, TryHackMe, HackTheBox) batao. ")
             sb.append(langRule)

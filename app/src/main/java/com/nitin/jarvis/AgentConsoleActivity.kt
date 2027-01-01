@@ -135,27 +135,47 @@ class AgentConsoleActivity : Activity() {
             }.start()
         }
         val aRow = LinearLayout(this).apply { orientation = LinearLayout.HORIZONTAL }
-        aRow.addView(btn("Run Agent", 0xFF0891B2.toInt()) {
+        aRow.addView(btn("Run", 0xFF0891B2.toInt()) {
             val g = agentEt.text.toString().trim()
             if (g.isNotBlank()) launchAgent(g)
-        }, LinearLayout.LayoutParams(0, dp(38), 1.3f).apply { rightMargin = dp(4) })
+        }, LinearLayout.LayoutParams(0, dp(38), 0.9f).apply { rightMargin = dp(3) })
+        val pauseBtn = btn("Pause", 0xFFD97706.toInt()) {}
+        pauseBtn.setOnClickListener {
+            if (!AgentLoop.isRunning) {
+                Toast.makeText(this, "Abhi agent run nahi ho raha.", Toast.LENGTH_SHORT).show()
+                return@setOnClickListener
+            }
+            val next = !AgentLoop.isPaused
+            AgentLoop.setPaused(next)
+            pauseBtn.text = if (next) "Resume" else "Pause"
+        }
+        aRow.addView(pauseBtn, LinearLayout.LayoutParams(0, dp(38), 0.8f).apply { leftMargin = dp(2); rightMargin = dp(3) })
         aRow.addView(btn("Stop", 0xFFBE123C.toInt()) {
             AgentLoop.requestStop()
+            pauseBtn.text = "Pause"
             Toast.makeText(this, "Stop signal bhej diya", Toast.LENGTH_SHORT).show()
-        }, LinearLayout.LayoutParams(0, dp(38), 0.7f).apply { rightMargin = dp(4) })
-        aRow.addView(btn("Preview HTML", 0xFF059669.toInt()) {
+        }, LinearLayout.LayoutParams(0, dp(38), 0.7f).apply { leftMargin = dp(2); rightMargin = dp(3) })
+        aRow.addView(btn("Preview", 0xFF059669.toInt()) {
             startActivity(Intent(this, HtmlPreviewActivity::class.java))
-        }, LinearLayout.LayoutParams(0, dp(38), 1f))
+        }, LinearLayout.LayoutParams(0, dp(38), 0.85f).apply { leftMargin = dp(2) })
         cLoop.addView(aRow, LinearLayout.LayoutParams(-1, -2).apply { topMargin = dp(7); bottomMargin = dp(6) })
         val chipRow = LinearLayout(this).apply { orientation = LinearLayout.HORIZONTAL }
         listOf(
             "Calculator" to "Ek working dark-mode Calculator index.html banao aur verify karo",
             "Research" to "Android Kotlin coroutines research karke notes.md mein save karo",
-            "Check Files" to "Workspace ki saari files aur battery/RAM status check karke report do"
+            "History" to "__HISTORY__"
         ).forEachIndexed { i, (lbl, prompt) ->
             chipRow.addView(btn(lbl, 0xFF1E293B.toInt(), 0xFFE2E8F0.toInt()) {
-                agentEt.setText(prompt)
-                launchAgent(prompt)
+                if (prompt == "__HISTORY__") {
+                    val hist = AgentLoop.loadRunHistory(this)
+                    AlertDialog.Builder(this)
+                        .setTitle("Agent Task History (${hist.size})")
+                        .setMessage(if (hist.isEmpty()) "Abhi koi history nahi hai." else hist.take(10).joinToString("\n\n"))
+                        .setPositiveButton("OK", null).show()
+                } else {
+                    agentEt.setText(prompt)
+                    launchAgent(prompt)
+                }
             }, LinearLayout.LayoutParams(0, dp(32), 1f).apply { if (i > 0) leftMargin = dp(3) })
         }
         cLoop.addView(chipRow, LinearLayout.LayoutParams(-1, -2).apply { bottomMargin = dp(8) })
@@ -274,6 +294,10 @@ class AgentConsoleActivity : Activity() {
         h2.addView(btn("Task Box", 0xFF4338CA.toInt()) { startActivity(Intent(this, TaskBoxActivity::class.java)) }, LinearLayout.LayoutParams(0, dp(38), 1f).apply { leftMargin = dp(3); rightMargin = dp(3) })
         h2.addView(btn("Face Guard", 0xFF7F1D1D.toInt()) { startActivity(Intent(this, SecurityGuardActivity::class.java)) }, LinearLayout.LayoutParams(0, dp(38), 1f).apply { leftMargin = dp(3) })
         cHub.addView(h2, LinearLayout.LayoutParams(-1, -2).apply { topMargin = dp(6) })
+        val h3 = LinearLayout(this).apply { orientation = LinearLayout.HORIZONTAL }
+        h3.addView(btn("Memory Hub", 0xFF0E7490.toInt()) { startActivity(Intent(this, MemoryDashboardActivity::class.java)) }, LinearLayout.LayoutParams(0, dp(38), 1f).apply { rightMargin = dp(3) })
+        h3.addView(btn("Privacy & Audit", 0xFF065F46.toInt()) { startActivity(Intent(this, PrivacySecurityActivity::class.java)) }, LinearLayout.LayoutParams(0, dp(38), 1f).apply { leftMargin = dp(3) })
+        cHub.addView(h3, LinearLayout.LayoutParams(-1, -2).apply { topMargin = dp(6) })
 
         ViewCompat.setOnApplyWindowInsetsListener(root) { v, insets ->
             val sys = insets.getInsets(WindowInsetsCompat.Type.systemBars() or WindowInsetsCompat.Type.ime())

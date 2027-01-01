@@ -494,8 +494,7 @@ object StreakPilot {
 
     fun buildDebugReport(c: Context): String {
         val appCtx = c.applicationContext
-        val prefs = appCtx.getSharedPreferences("j", Context.MODE_PRIVATE)
-        val keyLen = (prefs.getString("key", "") ?: "").filter { !it.isWhitespace() }.length
+        val keyLen = SecureVault.getApiKey(appCtx).length
         val acc = JarvisAccessibility.inst
         val accSet = JarvisAccessibility.isEnabledInSettings(appCtx)
         val overlay = android.provider.Settings.canDrawOverlays(appCtx)
@@ -694,7 +693,7 @@ object StreakPilot {
                 }
 
                 // 3. Offline math solver (Matiks MCQ/keypad, Duolingo Math, or any open math quiz!)
-                val apiKey = (prefs.getString("key", "") ?: "").filter { !it.isWhitespace() }
+                val apiKey = SecureVault.getApiKey(appCtx)
                 val aiCooldownLeftSec = ((aiCooldownUntilMs - now) / 1000L).coerceAtLeast(0L)
                 val canUseAi = NetworkUtils.brainMode(appCtx) != NetworkUtils.MODE_OFFLINE &&
                     NetworkUtils.isOnline(appCtx) && apiKey.isNotBlank() &&
@@ -965,7 +964,7 @@ object StreakPilot {
         tickRunnable = r
         h.postDelayed(r, if (launched) 750L else 220L)
 
-        val apiKey = (prefs.getString("key", "") ?: "").filter { !it.isWhitespace() }
+        val apiKey = SecureVault.getApiKey(appCtx)
         val aiReady = NetworkUtils.isOnline(appCtx) && apiKey.isNotBlank() && NetworkUtils.brainMode(appCtx) != NetworkUtils.MODE_OFFLINE
         val modeNote = when {
             JarvisAccessibility.inst == null -> " Auto-play ke liye Accessibility ON (OFF→ON) karein."

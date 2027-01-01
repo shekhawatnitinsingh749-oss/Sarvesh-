@@ -35,11 +35,14 @@ class JarvisService : Service(), TextToSpeech.OnInitListener {
     private lateinit var tts: TextToSpeech
     private lateinit var btRouter: BluetoothMicRouter
     private var commandMode = false
+    private var commandModeUntil = 0L
     private var busy = false
     private var wake = false
     private var always = false
+    private var mediaGuard = true
     private var voiceMode = false
     private var paused = false
+    private var mediaPaused = false
     private var muted = false
     private var mutedStreams: List<Int> = emptyList()
     private var lastSaid = ""
@@ -51,6 +54,7 @@ class JarvisService : Service(), TextToSpeech.OnInitListener {
     private var appliedVoiceSig = ""
     private val hist = JSONArray()
     private var autoRunnable: Runnable? = null
+    private var mediaCheckRunnable: Runnable? = null
     private var autoAnswering = false
     private var userAnswered = false
     private var ringNum: String? = null
@@ -62,12 +66,66 @@ class JarvisService : Service(), TextToSpeech.OnInitListener {
 
     private val wakeRx = Regex("(sarvesh|sarwesh|servesh|sarvesha|sarvash|सर्वेश|सरवेश|सर्वेस|jarvis|जार्विस)", RegexOption.IGNORE_CASE)
 
+    private fun isCommandActive(): Boolean {
+        if (commandMode && System.currentTimeMillis() > commandModeUntil) {
+            commandMode = false
+        }
+        return commandMode
+    }
+
     private fun keepListening() = (wake || always || voiceMode) && !paused
     private fun st(n: Int) { h.post { state?.invoke(n) } }
     private fun prefs() = getSharedPreferences("j", MODE_PRIVATE)
     private fun effLang(): String {
         val l = prefs().getString("lang", "hi") ?: "hi"
         return if (l == "hi" && prefs().getBoolean("hiMissing", false)) "hinglish" else l
+    }
+
+    private fun shouldYieldToMedia(): Boolean {
+        val am = getSystemService(AUDIO_SERVICE) as? AudioManager
+        val playing = try { am?.isMusicActive == true } catch (_: Exception) { false }
+        val fgPkg = try {
+            JarvisAccessibility.inst?.rootInActiveWindow?.packageName?.toString().orEmpty()
+                .ifBlank { JarvisAccessibility.lastDumpPkg }
+        } catch (_: Exception) {
+            JarvisAccessibility.lastDumpPkg
+        }
+        return VoiceGate.shouldPauseBackgroundMic(
+            isMusicActive = playing,
+            foregroundPkg = fgPkg,
+            mediaGuardEnabled = mediaGuard,
+            commandMode = isCommandActive(),
+            voiceMode = voiceMode
+        )
+    }
+
+    private fun cancelMediaRecheck() {
+        mediaCheckRunnable?.let { h.removeCallbacks(it) }
+        mediaCheckRunnable = null
+    }
+
+    private fun pauseMicForMedia() {
+        if (sr != null) killRec()
+        if (::btRouter.isInitialized) btRouter.releaseBtAudio()
+        setMute(false)
+        st(0)
+        if (!mediaPaused) {
+            mediaPaused = true
+        }
+        cancelMediaRecheck()
+        mediaCheckRunnable = Runnable {
+            if (!keepListening() || busy || paused) {
+                mediaPaused = false
+                return@Runnable
+            }
+            if (shouldYieldToMedia()) {
+                h.postDelayed(mediaCheckRunnable!!, 1500L)
+            } else {
+                mediaPaused = false
+                if (ttsReady) listen()
+            }
+        }
+        h.postDelayed(mediaCheckRunnable!!, 1500L)
     }
 
     private fun toast(s: String) {
@@ -90,11 +148,9 @@ class JarvisService : Service(), TextToSpeech.OnInitListener {
         if (muted == on) return
         val am = getSystemService(AUDIO_SERVICE) as AudioManager
         if (on) {
-            mutedStreams = if (voiceMode) {
-                listOf(AudioManager.STREAM_SYSTEM, AudioManager.STREAM_NOTIFICATION)
-            } else {
-                listOf(AudioManager.STREAM_SYSTEM, AudioManager.STREAM_NOTIFICATION)
-            }
+            // Never mute system/notification streams during passive background wake mode or media playback.
+            if (!voiceMode && !isCommandActive()) return
+            mutedStreams = listOf(AudioManager.STREAM_SYSTEM)
             for (s in mutedStreams) try { am.adjustStreamVolume(s, AudioManager.ADJUST_MUTE, 0) } catch (_: Exception) {}
         } else {
             for (s in mutedStreams) try { am.adjustStreamVolume(s, AudioManager.ADJUST_UNMUTE, 0) } catch (_: Exception) {}
@@ -348,7 +404,8 @@ class JarvisService : Service(), TextToSpeech.OnInitListener {
     override fun onStartCommand(i: Intent?, f: Int, id: Int): Int {
         wake = prefs().getBoolean("wake", false)
         always = prefs().getBoolean("always", false)
-        val k = prefs().getString("key", "") ?: ""
+        mediaGuard = prefs().getBoolean("media_guard", true)
+        val k = SecureVault.getApiKey(this)
         val mode = NetworkUtils.brainMode(this)
         if (mode != NetworkUtils.MODE_OFFLINE && k.isNotBlank() && NetworkUtils.isOnline(this)) {
             Thread { Brain.warm(k) }.start()
@@ -356,18 +413,19 @@ class JarvisService : Service(), TextToSpeech.OnInitListener {
         when (i?.action) {
             "STOP" -> {
                 AppWatch.stop()
+                cancelMediaRecheck()
                 killRec(); setMute(false); st(0)
                 stopForeground(STOP_FOREGROUND_REMOVE); stopSelf()
                 return START_NOT_STICKY
             }
             "REFRESH_AUDIO" -> {
-                if (::btRouter.isInitialized) btRouter.syncRoute(notify = true)
+                if (::btRouter.isInitialized && !shouldYieldToMedia()) btRouter.syncRoute(notify = true)
             }
             "REFRESH_VOICE" -> {
                 if (ttsReady) applyVoice(force = true)
             }
             "VOICE_ON" -> {
-                voiceMode = true; commandMode = false; errCount = 0; paused = false
+                voiceMode = true; commandMode = false; commandModeUntil = 0L; errCount = 0; paused = false
                 if (ttsReady) { busy = false; listen() } else pendingTalk = true
             }
             "VOICE_OFF" -> {
@@ -378,15 +436,17 @@ class JarvisService : Service(), TextToSpeech.OnInitListener {
             "INTERRUPT" -> {
                 try { tts.stop() } catch (_: Exception) {}
                 busy = false; paused = false; errCount = 0
+                commandMode = true; commandModeUntil = System.currentTimeMillis() + 10_000L
                 if (ttsReady) listen()
             }
             "PAUSE_TOGGLE" -> {
                 paused = !paused
-                if (paused) { sr?.cancel(); setMute(false); st(0) }
+                if (paused) { cancelMediaRecheck(); sr?.cancel(); setMute(false); st(0) }
                 else if (keepListening() && ttsReady) listen()
             }
             "TALK" -> {
-                commandMode = true; errCount = 0; paused = false
+                commandMode = true; commandModeUntil = System.currentTimeMillis() + 10_000L
+                errCount = 0; paused = false
                 if (ttsReady) listen() else pendingTalk = true
             }
             "TEXT" -> {
@@ -441,11 +501,12 @@ class JarvisService : Service(), TextToSpeech.OnInitListener {
                 } catch (_: Exception) {}
                 if (shouldListen) {
                     commandMode = true
+                    commandModeUntil = System.currentTimeMillis() + 12_000L
                     paused = false
-                    convoUntil = System.currentTimeMillis() + 35_000L
+                    convoUntil = System.currentTimeMillis() + 12_000L
                     h.postDelayed({ listen() }, 140L)
                 } else {
-                    resume()
+                    resume(openFollowUp = false)
                 }
             }
         }
@@ -459,13 +520,17 @@ class JarvisService : Service(), TextToSpeech.OnInitListener {
         }
     }
 
-    private fun resume(fast: Boolean = false) {
-        convoUntil = System.currentTimeMillis() + 25000
+    private fun resume(fast: Boolean = false, openFollowUp: Boolean = false) {
+        convoUntil = if (openFollowUp) System.currentTimeMillis() + 8_000L else 0L
         if (keepListening()) {
+            if (shouldYieldToMedia()) {
+                pauseMicForMedia()
+                return
+            }
             st(1)
-            // Short acoustic echo guard after TTS finishes so Sarvesh listens back almost instantly
             h.postDelayed({ listen() }, if (fast) 70L else 180L)
         } else {
+            if (::btRouter.isInitialized) btRouter.releaseBtAudio()
             setMute(false)
             st(0)
         }
@@ -479,7 +544,7 @@ class JarvisService : Service(), TextToSpeech.OnInitListener {
         }
     }
 
-    private fun say(t: String, after: () -> Unit = { resume() }) {
+    private fun say(t: String, after: () -> Unit = { resume(openFollowUp = VoiceGate.shouldOpenFollowUp(t, false, false)) }) {
         sr?.cancel()
         setMute(false)
         lastSaid = t
@@ -508,7 +573,9 @@ class JarvisService : Service(), TextToSpeech.OnInitListener {
             errCount = 0
             forceOfflineRetry = false
             val list = r?.getStringArrayList(SpeechRecognizer.RESULTS_RECOGNITION) ?: arrayListOf()
-            val best = VoiceFix.pickBestCandidate(list, wakeRx)
+            val inFollowUp = System.currentTimeMillis() < convoUntil
+            val strictWake = !isCommandActive() && !voiceMode && !inFollowUp && !always
+            val best = VoiceFix.pickBestCandidate(list, wakeRx, strictWake = strictWake)
             val t = best.ifBlank { lastPartialText.trim() }
             lastPartialText = ""
             h.post { partial?.invoke(t) }
@@ -543,7 +610,7 @@ class JarvisService : Service(), TextToSpeech.OnInitListener {
                 if (errCount <= 2) note("\u26A0 Mic dikkat ($e), dobara koshish kar raha hoon")
                 if (e == 11 || e == 5 || e == 8 || e == 12 || e == 13) killRec()
                 if (errCount >= 6) {
-                    paused = true; commandMode = false
+                    paused = true; commandMode = false; commandModeUntil = 0L
                     setMute(false); st(0)
                     note("\u26A0 Mic busy hai. Screen recorder ya dusra assistant band karo, phir dobara chalu karo.")
                     return
@@ -553,22 +620,35 @@ class JarvisService : Service(), TextToSpeech.OnInitListener {
                 forceOfflineRetry = true
             }
             if (e == 12 || e == 13) recLang = "en-IN"
+            // Never allow commandMode to linger forever across timeouts or errors!
+            val stillCmd = isCommandActive() && (e == 6 || e == 7)
+            if (!stillCmd) {
+                commandMode = false
+                commandModeUntil = 0L
+            }
             if (keepListening()) {
-                var d = if (e == SpeechRecognizer.ERROR_RECOGNIZER_BUSY) 450L else 90L
+                if (shouldYieldToMedia()) {
+                    commandMode = false
+                    commandModeUntil = 0L
+                    pauseMicForMedia()
+                    return
+                }
+                var d = if (e == SpeechRecognizer.ERROR_RECOGNIZER_BUSY) 450L else 120L
                 if (e == 11 || e == 5 || e == 12 || e == 13) d = minOf(2400L, 450L * maxOf(1, errCount))
-                h.postDelayed({ if (!busy) { commandMode = commandMode && (e == 6 || e == 7); listen() } }, d)
+                h.postDelayed({ if (!busy) listen() }, d)
             } else if (e == SpeechRecognizer.ERROR_NETWORK && errCount == 1) {
-                // Retry once offline immediately if network hiccupped during a manual mic tap
                 h.postDelayed({ if (!busy) listen() }, 140L)
             } else {
                 commandMode = false
+                commandModeUntil = 0L
+                if (::btRouter.isInitialized) btRouter.releaseBtAudio()
                 setMute(false); st(0)
                 if (e == 6 || e == 7) note("Kuch suna nahi, dobara boliye.")
             }
         }
 
         override fun onReadyForSpeech(p: Bundle?) {}
-        override fun onBeginningOfSpeech() { errCount = 0; if (voiceMode || commandMode) blip() }
+        override fun onBeginningOfSpeech() { errCount = 0; if (voiceMode || isCommandActive()) blip() }
         override fun onBufferReceived(b: ByteArray?) {}
         override fun onEndOfSpeech() { rms?.invoke(0f) }
         override fun onEvent(t: Int, p: Bundle?) {}
@@ -577,6 +657,14 @@ class JarvisService : Service(), TextToSpeech.OnInitListener {
     private fun listen() {
         if (busy || paused) return
         h.post {
+            if (busy || paused) return@post
+            // Stop immediately during Instagram Reels / YouTube / Spotify / video playback so audio never mutes!
+            if (shouldYieldToMedia()) {
+                pauseMicForMedia()
+                return@post
+            }
+            cancelMediaRecheck()
+            mediaPaused = false
             lastPartialText = ""
             st(1)
             setMute(true)
@@ -617,23 +705,38 @@ class JarvisService : Service(), TextToSpeech.OnInitListener {
             if (keepListening()) listen()
             return
         }
-        if (commandMode) { commandMode = false; ask(text); return }
-        if (voiceMode || always || System.currentTimeMillis() < convoUntil) {
-            val w = wakeRx.find(text)
-            val q = if (w != null && w.range.first <= 2) text.substring(w.range.last + 1).trim(' ', ',', '.', '!') else text.trim()
-            if (q.length > 1) ask(q)
-            else if (w != null) say(if (effLang() == "hi") "जी, बोलिए" else "Ji, boliye")
-            else if (keepListening()) listen()
+        val cmdActive = isCommandActive()
+        val inFollowUp = System.currentTimeMillis() < convoUntil
+        val gate = VoiceGate.evaluateUtterance(
+            rawText = text,
+            commandMode = cmdActive,
+            voiceMode = voiceMode,
+            inFollowUp = inFollowUp,
+            alwaysAllowNoWake = always
+        )
+        if (!gate.accepted) {
+            if (keepListening()) listen()
             return
         }
-        val m = wakeRx.find(text)
-        if (m == null) { if (keepListening()) listen(); return }
-        wakeScreen()
-        val rest = text.substring(m.range.last + 1).trim(' ', ',', '.', '!')
-        if (rest.length > 1) ask(rest) else {
+        commandMode = false
+        commandModeUntil = 0L
+        convoUntil = 0L
+        if (gate.bareWake) {
+            wakeScreen()
             commandMode = true
-            say(if (effLang() == "hi") "जी, बोलिए" else "Ji, boliye")
+            commandModeUntil = System.currentTimeMillis() + 10_000L
+            val reply = if (effLang() == "hi") "जी, बोलिए" else "Ji, boliye"
+            say(reply) {
+                commandMode = true
+                commandModeUntil = System.currentTimeMillis() + 10_000L
+                convoUntil = System.currentTimeMillis() + 8_000L
+                h.postDelayed({ listen() }, 120L)
+            }
+            return
         }
+        if (!cmdActive && !voiceMode && !inFollowUp) wakeScreen()
+        note("Aapne kaha: ${gate.command}")
+        ask(gate.command)
     }
 
     private fun wakeScreen() {
@@ -736,20 +839,22 @@ class JarvisService : Service(), TextToSpeech.OnInitListener {
                 val quiet = results.isNotEmpty() && results.all { it == "ok" }
                 val needsFollowUp = results.any { it.startsWith("?") } || out.optBoolean("draft_prompt") ||
                     Pending.action != null || Pending.draft != null
+                val openFollowUp = VoiceGate.shouldOpenFollowUp(sayText, needsFollowUp, Pending.action != null || Pending.draft != null)
                 if (quiet) {
                     beep()
-                    resume(true)
+                    resume(fast = true, openFollowUp = false)
                 } else if (needsFollowUp) {
                     note("Sarvesh: $sayText")
                     say(Brain.spoken(sayText)) {
                         commandMode = true
+                        commandModeUntil = System.currentTimeMillis() + 12_000L
                         paused = false
-                        convoUntil = System.currentTimeMillis() + 30_000L
+                        convoUntil = System.currentTimeMillis() + 12_000L
                         h.postDelayed({ listen() }, 120L)
                     }
                 } else {
                     note("Sarvesh: $sayText")
-                    say(Brain.spoken(sayText))
+                    say(Brain.spoken(sayText)) { resume(openFollowUp = openFollowUp) }
                 }
             }
         }.start()
@@ -765,6 +870,7 @@ class JarvisService : Service(), TextToSpeech.OnInitListener {
 
     override fun onDestroy() {
         AppWatch.stop()
+        cancelMediaRecheck()
         inst = null
         speakAlert = null
         announceVip = null

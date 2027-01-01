@@ -535,7 +535,7 @@ object ScreenQa {
             dump.pkg.substringAfterLast('.')
         }
 
-        val key = (c.getSharedPreferences("j", Context.MODE_PRIVATE).getString("key", "") ?: "")
+        val key = SecureVault.getApiKey(c)
             .filter { !it.isWhitespace() }
         val online = NetworkUtils.isOnline(c)
         val mode = NetworkUtils.brainMode(c)

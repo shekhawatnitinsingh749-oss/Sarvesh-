@@ -154,8 +154,36 @@ object AgentTools {
         savePlan(c, goal, next)
     }
 
+    private fun backupDir(c: Context): File {
+        val dir = File(workspaceDir(c), ".backups")
+        if (!dir.exists()) dir.mkdirs()
+        return dir
+    }
+
+    private fun saveBackupIfExists(c: Context, f: File) {
+        if (f.exists() && f.isFile && f.length() <= 512_000L) {
+            try {
+                f.copyTo(File(backupDir(c), "${f.name}.bak"), overwrite = true)
+            } catch (_: Exception) {}
+        }
+    }
+
+    fun wsRestoreBackup(c: Context, nameRaw: String): String {
+        val safe = safeFileName(nameRaw)
+        val bak = File(backupDir(c), "$safe.bak")
+        if (!bak.exists()) return "No backup found for $safe"
+        val target = File(workspaceDir(c), safe)
+        return try {
+            bak.copyTo(target, overwrite = true)
+            "Restored $safe from backup (${target.length()} B)"
+        } catch (e: Exception) {
+            "Restore error: ${e.message ?: "failed"}"
+        }
+    }
+
     fun wsWrite(c: Context, nameRaw: String, content: String): File {
         val f = File(workspaceDir(c), safeFileName(nameRaw))
+        saveBackupIfExists(c, f)
         f.writeText(content)
         return f
     }
@@ -180,8 +208,107 @@ object AgentTools {
         val orig = f.readText()
         val (updated, ok) = applyReplace(orig, oldText, newText)
         if (!ok) return "Replace skipped: target text not found in $safe"
+        saveBackupIfExists(c, f)
         f.writeText(updated)
-        return "OK: patched $safe (${orig.length} → ${updated.length} chars)"
+        return "OK: patched $safe (${orig.length} → ${updated.length} chars, backup saved)"
+    }
+
+    /** Pure JVM-testable defensive code reviewer detecting risky patterns & common bugs. */
+    fun reviewCodeSnippet(code: String): List<String> {
+        val findings = ArrayList<String>()
+        val lines = code.lines()
+        lines.forEachIndexed { idx, line ->
+            val ln = idx + 1
+            val low = line.lowercase(Locale.ROOT)
+            if (Regex("AIza[0-9A-Za-z_\\-]{20,}|sk-[0-9A-Za-z]{20,}|ghp_[0-9A-Za-z]{20,}").containsMatchIn(line)) {
+                findings.add("L$ln [HIGH] Possible hardcoded API key/token detected — move to env/vault.")
+            }
+            if (low.contains("http://") && !low.contains("localhost") && !low.contains("127.0.0.1")) {
+                findings.add("L$ln [MEDIUM] Cleartext http:// URL — prefer https://.")
+            }
+            if (Regex("\\beval\\s*\\(|Runtime\\.getRuntime\\(\\)\\.exec").containsMatchIn(line)) {
+                findings.add("L$ln [HIGH] Dynamic eval/exec detected — avoid injection risks.")
+            }
+            if (Regex("catch\\s*\\([^)]*\\)\\s*\\{\\s*\\}").containsMatchIn(line)) {
+                findings.add("L$ln [LOW] Empty catch block — log or handle errors explicitly.")
+            }
+            if (low.contains("todo") || low.contains("fixme")) {
+                findings.add("L$ln [INFO] Pending TODO/FIXME marker.")
+            }
+        }
+        return findings.take(20)
+    }
+
+    /** Pure JVM-testable GitHub owner/repo normalizer. */
+    fun normalizeGithubRepo(raw: String): String? {
+        val cleaned = raw.trim()
+            .removePrefix("https://github.com/")
+            .removePrefix("http://github.com/")
+            .removeSuffix(".git")
+            .trim('/')
+        val parts = cleaned.split('/')
+        if (parts.size != 2) return null
+        val owner = parts[0]; val repo = parts[1]
+        val okRx = Regex("^[A-Za-z0-9._-]{1,60}$")
+        return if (okRx.matches(owner) && okRx.matches(repo)) "$owner/$repo" else null
+    }
+
+    fun fetchGithubRepoSummary(c: Context, rawRepo: String): String {
+        val slug = normalizeGithubRepo(rawRepo) ?: return "Usage: gh owner/repo (e.g. gh octocat/Hello-World)"
+        if (!NetworkUtils.isOnline(c)) return "Internet band hai — GitHub repo inspect karne ke liye online aao."
+        return try {
+            val conn = (URL("https://api.github.com/repos/$slug").openConnection() as HttpURLConnection).apply {
+                connectTimeout = 5000; readTimeout = 7000
+                setRequestProperty("Accept", "application/vnd.github+json")
+                setRequestProperty("User-Agent", "SarveshAgent/${BuildConfig.VERSION_NAME}")
+            }
+            val code = conn.responseCode
+            val txt = (if (code in 200..299) conn.inputStream else conn.errorStream)?.bufferedReader()?.readText().orEmpty()
+            conn.disconnect()
+            if (code !in 200..299) return "GitHub API HTTP $code for $slug (private ya invalid repo)."
+            val o = JSONObject(txt)
+            val desc = o.optString("description", "(no description)")
+            val lang = o.optString("language", "unknown")
+            val stars = o.optInt("stargazers_count", 0)
+            val branch = o.optString("default_branch", "main")
+            val lic = o.optJSONObject("license")?.optString("spdx_id").orEmpty().ifBlank { "none" }
+            val out = "Repo: $slug\nDesc: $desc\nLang: $lang | Stars: $stars | Branch: $branch | License: $lic"
+            saveResearchEntry(c, "github:$slug", out, "https://github.com/$slug", verified = true)
+            out
+        } catch (e: Exception) {
+            "GitHub read fail: ${e.message ?: "network error"}"
+        }
+    }
+
+    private const val PREF_RESEARCH = "sarvesh_research_history"
+    private const val KEY_RESEARCH = "items"
+
+    fun saveResearchEntry(c: Context, query: String, snippet: String, sourceUrl: String, verified: Boolean) {
+        val sp = c.getSharedPreferences(PREF_RESEARCH, Context.MODE_PRIVATE)
+        val arr = try { JSONArray(sp.getString(KEY_RESEARCH, "[]")) } catch (_: Exception) { JSONArray() }
+        arr.put(
+            JSONObject()
+                .put("q", query.take(100))
+                .put("s", snippet.take(400))
+                .put("u", sourceUrl.take(200))
+                .put("v", verified)
+                .put("ts", System.currentTimeMillis())
+        )
+        while (arr.length() > 30) arr.remove(0)
+        sp.edit().putString(KEY_RESEARCH, arr.toString()).apply()
+    }
+
+    fun loadResearchHistory(c: Context): List<String> {
+        val arr = try { JSONArray(c.getSharedPreferences(PREF_RESEARCH, Context.MODE_PRIVATE).getString(KEY_RESEARCH, "[]")) } catch (_: Exception) { JSONArray() }
+        val df = SimpleDateFormat("d MMM HH:mm", Locale.ENGLISH)
+        val out = ArrayList<String>()
+        for (i in arr.length() - 1 downTo 0) {
+            val o = arr.optJSONObject(i) ?: continue
+            val badge = if (o.optBoolean("v")) "VERIFIED" else "LOCAL"
+            val whenStr = df.format(Date(o.optLong("ts", 0L)))
+            out.add("[$badge • $whenStr] ${o.optString("q")}\n${o.optString("s").take(140)}${o.optString("u").takeIf { it.isNotBlank() }?.let { "\nSource: $it" } ?: ""}")
+        }
+        return out
     }
 
     fun latestHtmlFile(c: Context): File? =
@@ -192,6 +319,7 @@ object AgentTools {
 
     fun wsDelete(c: Context, nameRaw: String): Boolean {
         val f = File(workspaceDir(c), safeFileName(nameRaw))
+        saveBackupIfExists(c, f)
         return f.exists() && f.delete()
     }
 
@@ -210,7 +338,9 @@ object AgentTools {
         val q = query.trim()
         if (q.isBlank()) return "Search topic khali hai." to ""
         if (!NetworkUtils.isOnline(c)) {
-            return "Internet band hai — offline knowledge try kar raha hoon." to (OfflineKnowledge.answer(q, "hinglish")?.second ?: "")
+            val off = OfflineKnowledge.answer(q, "hinglish")?.second ?: ""
+            saveResearchEntry(c, q, off.ifBlank { "Offline fallback" }, "", verified = false)
+            return "Internet band hai — offline knowledge try kar raha hoon." to off
         }
         val enc = try { URLEncoder.encode(q, "UTF-8") } catch (_: Exception) { q }
         val sources = ArrayList<String>()
@@ -251,13 +381,15 @@ object AgentTools {
         }
 
         if (mainAns.isBlank()) {
-            return "'$q' par seedha instant answer nahi mila — browser search khol sakte ho." to "Query: $q"
+            return "'$q' par seedha instant answer nahi mila — browser search khol sakte ho." to "Query: $q\nConfidence: No verified instant source returned."
         }
+        saveResearchEntry(c, q, mainAns, sources.firstOrNull().orEmpty(), verified = sources.isNotEmpty())
         val det = buildString {
-            appendLine("Web Research: $q")
+            appendLine("Web Research [Verified Source]: $q")
             appendLine()
             appendLine(mainAns)
             if (sources.isNotEmpty()) appendLine("\nSource: ${sources.joinToString(" | ")}")
+            else appendLine("\nConfidence: Instant summary (no direct URL returned).")
         }.trim()
         return mainAns.take(180) to det
     }
@@ -279,6 +411,7 @@ object AgentTools {
             conn.disconnect()
             if (code !in 200..299) return "URL HTTP $code error mila." to ""
             val (title, body) = stripHtml(html)
+            saveResearchEntry(c, title.ifBlank { url }, body.take(240), url, verified = true)
             val say = if (title.isNotBlank()) "$title — ${body.take(140)}" else body.take(160)
             say to "URL: $url\nTitle: ${title.ifBlank { "(none)" }}\n\n$body"
         } catch (e: Exception) {
@@ -294,13 +427,17 @@ object AgentTools {
         val arg = trimmed.substringAfter(' ', "").trim()
         return when (cmd) {
             "help" -> """
-Sarvesh Safe Terminal (Antigravity v${BuildConfig.VERSION_NAME}):
+Sarvesh Safe Terminal (Master AI v${BuildConfig.VERSION_NAME}):
   ls                        List workspace files
   cat <file>                Read workspace file
   grep <word>               Search across workspace files
-  write <f> <text>          Create/overwrite workspace file
-  replace <f> <old> => <new> Surgical edit in file
-  rm <file>                 Delete workspace file
+  write <f> <text>          Create/overwrite workspace file (auto backup)
+  replace <f> <old> => <new> Surgical edit in file (auto backup)
+  restore <file>            Restore previous .bak backup
+  review <file>             Static security & bug scan
+  gh <owner/repo>           Read public GitHub repo info
+  research                  Show saved research history
+  rm <file>                 Delete workspace file (auto backup)
   ver                       Version, SDK, AI model & file count
   pwd                       Workspace folder path
   date                      Current local date/time
@@ -312,6 +449,18 @@ Sarvesh Safe Terminal (Antigravity v${BuildConfig.VERSION_NAME}):
   vip                       VIP urgent contacts list
   calc <expr>               Offline calculator
             """.trimIndent()
+            "restore" -> if (arg.isBlank()) "Usage: restore <filename>" else wsRestoreBackup(c, arg)
+            "review" -> {
+                if (arg.isBlank()) "Usage: review <filename>"
+                else {
+                    val code = wsRead(c, arg) ?: return "File not found: $arg"
+                    val hits = reviewCodeSnippet(code)
+                    if (hits.isEmpty()) "Clean scan: no obvious issues found in $arg."
+                    else hits.joinToString("\n")
+                }
+            }
+            "gh" -> fetchGithubRepoSummary(c, arg)
+            "research" -> loadResearchHistory(c).let { if (it.isEmpty()) "(no research history yet)" else it.take(8).joinToString("\n---\n") }
             "ver" -> "Sarvesh v${BuildConfig.VERSION_NAME} | SDK ${Build.VERSION.SDK_INT} | Model: ${ScreenQa.lastGameAiModel.ifBlank { "auto" }} | Files: ${wsList(c).size}"
             "pwd" -> workspaceDir(c).absolutePath
             "date" -> SimpleDateFormat("yyyy-MM-dd HH:mm:ss z", Locale.ENGLISH).format(Date())

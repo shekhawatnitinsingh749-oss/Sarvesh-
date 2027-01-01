@@ -125,6 +125,58 @@ object Workflows {
         return say to det
     }
 
+    private const val PREF_LOGS = "sarvesh_workflow_logs"
+    private const val KEY_LOGS = "entries"
+
+    /** Pure JVM-testable conditional automation gate (battery<30, battery>80, charging, offline, online, night, morning). */
+    fun evaluateCondition(
+        conditionRaw: String,
+        batteryPct: Int,
+        charging: Boolean,
+        online: Boolean,
+        hourOfDay: Int
+    ): Boolean {
+        val c = conditionRaw.trim().lowercase(Locale.ROOT)
+        if (c.isEmpty() || c == "always") return true
+        Regex("battery\\s*<\\s*(\\d{1,3})").find(c)?.let { return batteryPct < it.groupValues[1].toInt() }
+        Regex("battery\\s*>\\s*(\\d{1,3})").find(c)?.let { return batteryPct > it.groupValues[1].toInt() }
+        return when (c) {
+            "charging" -> charging
+            "unplugged", "not_charging" -> !charging
+            "offline" -> !online
+            "online" -> online
+            "night" -> hourOfDay >= 21 || hourOfDay < 6
+            "morning" -> hourOfDay in 5..11
+            else -> true
+        }
+    }
+
+    fun logRun(c: Context, routineName: String, ok: Boolean, detail: String) {
+        val sp = c.getSharedPreferences(PREF_LOGS, Context.MODE_PRIVATE)
+        val arr = try { JSONArray(sp.getString(KEY_LOGS, "[]")) } catch (_: Exception) { JSONArray() }
+        arr.put(
+            JSONObject()
+                .put("n", routineName.take(40))
+                .put("ok", ok)
+                .put("d", detail.take(180))
+                .put("ts", System.currentTimeMillis())
+        )
+        while (arr.length() > 40) arr.remove(0)
+        sp.edit().putString(KEY_LOGS, arr.toString()).apply()
+    }
+
+    fun loadLogs(c: Context): List<String> {
+        val arr = try { JSONArray(c.getSharedPreferences(PREF_LOGS, Context.MODE_PRIVATE).getString(KEY_LOGS, "[]")) } catch (_: Exception) { JSONArray() }
+        val df = SimpleDateFormat("d MMM HH:mm", Locale.ENGLISH)
+        val out = ArrayList<String>()
+        for (i in arr.length() - 1 downTo 0) {
+            val o = arr.optJSONObject(i) ?: continue
+            val badge = if (o.optBoolean("ok")) "OK" else "FAIL"
+            out.add("[$badge • ${df.format(Date(o.optLong("ts", 0L)))}] ${o.optString("n")}: ${o.optString("d")}")
+        }
+        return out
+    }
+
     fun formatCustomList(c: Context): String {
         val list = listCustom(c)
         val builtIn = "• morning (date/time, RAM, tasks, notes)\n• study (volume 25, 25m timer, notes)\n• night (torch off, vol 15, Away Mode, battery)\n• coding (opens File Desk & HTML preview)"

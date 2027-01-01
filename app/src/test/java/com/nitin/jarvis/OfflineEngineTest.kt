@@ -1146,4 +1146,154 @@ class OfflineEngineTest {
         assertEquals("preview_html", pv.getString("type"))
         assertEquals("calculator.html", pv.getString("file"))
     }
+
+    @Test
+    fun v2917QwenDownloadAndLocalAiDiagnostics() {
+        // 1. GGUF magic header check
+        assertTrue(ModelDownloadManager.hasGgufMagic(byteArrayOf(0x47, 0x47, 0x55, 0x46, 0x03)))
+        assertFalse(ModelDownloadManager.hasGgufMagic(byteArrayOf(0x3C, 0x68, 0x74, 0x6D)))
+        assertFalse(ModelDownloadManager.hasGgufMagic(byteArrayOf(0x47, 0x47)))
+
+        // 2. Cross-host & relative redirect resolution for HuggingFace signed CDN URLs
+        assertTrue(ModelDownloadManager.isRedirectCode(302))
+        assertTrue(ModelDownloadManager.isRedirectCode(307))
+        assertFalse(ModelDownloadManager.isRedirectCode(200))
+        assertEquals(
+            "https://us.gcp.cdn.hf.co/xet-bridge-us/model.gguf?Expires=123",
+            ModelDownloadManager.resolveRedirectUrl(
+                "https://huggingface.co/Qwen/Qwen2.5-1.5B-Instruct-GGUF/resolve/main/q.gguf",
+                "https://us.gcp.cdn.hf.co/xet-bridge-us/model.gguf?Expires=123"
+            )
+        )
+        assertEquals(
+            "https://huggingface.co/api/resolve-cache/model.gguf",
+            ModelDownloadManager.resolveRedirectUrl(
+                "https://huggingface.co/Qwen/Qwen2.5-1.5B-Instruct-GGUF/resolve/main/q.gguf",
+                "/api/resolve-cache/model.gguf"
+            )
+        )
+
+        // 3. Human-readable DownloadManager pause/fail explanations & byte formatting
+        assertTrue(ModelDownloadManager.pausedReasonText(android.app.DownloadManager.PAUSED_QUEUED_FOR_WIFI).contains("Wi-Fi", true))
+        assertTrue(ModelDownloadManager.pausedReasonText(android.app.DownloadManager.PAUSED_WAITING_FOR_NETWORK).contains("Network", true))
+        assertTrue(ModelDownloadManager.failedReasonText(android.app.DownloadManager.ERROR_INSUFFICIENT_SPACE).contains("Storage", true))
+        assertEquals("0 MB", ModelDownloadManager.formatBytes(0L))
+        assertEquals("512 MB", ModelDownloadManager.formatBytes(512L * 1024L * 1024L))
+        assertEquals("1.04 GB", ModelDownloadManager.formatBytes(ModelDownloadManager.EXPECTED_BYTES))
+
+        // 4. Local AI load precondition checks (native missing, model missing, hard low RAM, warning RAM, ready)
+        val noNative = ModelDownloadManager.evaluateLoadPreconditions(
+            nativeReady = false, nativeError = "UnsatisfiedLinkError: missing", hasModelFile = true,
+            availRamMb = 2500L, lowMemory = false, requestedCtx = 1536
+        )
+        assertTrue(noNative.missingNative)
+        assertNotNull(noNative.hardBlock)
+        assertTrue(noNative.hardBlock!!.contains("UnsatisfiedLinkError"))
+
+        val noModel = ModelDownloadManager.evaluateLoadPreconditions(
+            nativeReady = true, nativeError = "", hasModelFile = false,
+            availRamMb = 2500L, lowMemory = false, requestedCtx = 1536
+        )
+        assertTrue(noModel.missingModel)
+        assertNotNull(noModel.hardBlock)
+
+        val hardLowRam = ModelDownloadManager.evaluateLoadPreconditions(
+            nativeReady = true, nativeError = "", hasModelFile = true,
+            availRamMb = 700L, lowMemory = false, requestedCtx = 1536
+        )
+        assertNotNull(hardLowRam.hardBlock)
+        assertFalse(hardLowRam.missingModel)
+
+        val warnRam = ModelDownloadManager.evaluateLoadPreconditions(
+            nativeReady = true, nativeError = "", hasModelFile = true,
+            availRamMb = 1250L, lowMemory = false, requestedCtx = 1536
+        )
+        assertNull(warnRam.hardBlock)
+        assertNotNull(warnRam.warning)
+        assertEquals(512, warnRam.recommendedCtx)
+
+        val ready = ModelDownloadManager.evaluateLoadPreconditions(
+            nativeReady = true, nativeError = "", hasModelFile = true,
+            availRamMb = 2400L, lowMemory = false, requestedCtx = 1536
+        )
+        assertNull(ready.hardBlock)
+        assertNull(ready.warning)
+        assertEquals(1536, ready.recommendedCtx)
+    }
+
+    @Test
+    fun v300MasterAiUpgrades() {
+        // 1. VoiceGate Reel/Video Audio Guard & strict start-of-utterance wake prefix
+        assertTrue(VoiceGate.shouldPauseBackgroundMic(isMusicActive = true, foregroundPkg = "", mediaGuardEnabled = true, commandMode = false, voiceMode = false))
+        assertTrue(VoiceGate.shouldPauseBackgroundMic(isMusicActive = false, foregroundPkg = "com.instagram.android", mediaGuardEnabled = true, commandMode = false, voiceMode = false))
+        assertFalse(VoiceGate.shouldPauseBackgroundMic(isMusicActive = true, foregroundPkg = "com.instagram.android", mediaGuardEnabled = true, commandMode = true, voiceMode = false))
+        assertFalse(VoiceGate.shouldPauseBackgroundMic(isMusicActive = true, foregroundPkg = "com.instagram.android", mediaGuardEnabled = false, commandMode = false, voiceMode = false))
+
+        val w1 = VoiceGate.evaluateUtterance("Hello Sarvesh, YouTube kholo", false, false, false, false)
+        assertTrue(w1.accepted)
+        assertEquals("YouTube kholo", w1.command)
+        val w2 = VoiceGate.evaluateUtterance("hey service time kya hua", false, false, false, false)
+        assertTrue(w2.accepted)
+        val wMid = VoiceGate.evaluateUtterance("aaj doston hum milenge sarvesh se video mein", false, false, false, false)
+        assertFalse(wMid.accepted)
+        val wCust = VoiceGate.evaluateUtterance("customer service number batao", false, false, false, false)
+        assertFalse(wCust.accepted)
+        val wBare = VoiceGate.evaluateUtterance("Sarvesh", false, false, false, false)
+        assertTrue(wBare.accepted && wBare.bareWake)
+        val wNoise = VoiceGate.evaluateUtterance("hmm", false, false, false, true)
+        assertFalse(wNoise.accepted)
+        assertFalse(VoiceGate.shouldOpenFollowUp("Torch chalu kar di.", false, false))
+        assertTrue(VoiceGate.shouldOpenFollowUp("Ravi ko message bhejun?", false, false))
+
+        // 2. Local.kt misrouting guards (python != yt, install != insta, questions don't launch apps/settings/calls)
+        assertTrue(Local.parse("python tutorial reel kya hai", "hinglish")?.optJSONArray("actions")?.optJSONObject(0)?.optString("type") != "reel_scroll")
+        assertTrue(Local.parse("duolingo kya hai", "hinglish")?.optJSONArray("actions")?.optJSONObject(0)?.optString("type") != "streak_play")
+        assertTrue(Local.parse("wifi slow kyun hai", "hinglish")?.optJSONArray("actions")?.optJSONObject(0)?.optString("type") != "settings")
+        assertTrue(Local.parse("mujhe phone lena hai", "hinglish")?.optJSONArray("actions")?.optJSONObject(0)?.optString("type") != "call")
+        assertTrue(Local.parse("kuch naya chalao", "hinglish")?.optJSONArray("actions")?.optJSONObject(0)?.optString("type") != "open_app")
+        assertEquals("memory_dashboard", Local.parse("memory dashboard kholo", "hinglish")!!.getJSONArray("actions").getJSONObject(0).getString("type"))
+        assertEquals("privacy_security", Local.parse("security audit karo", "hinglish")!!.getJSONArray("actions").getJSONObject(0).getString("type"))
+
+        // 3. ModelRouter task complexity selection
+        assertEquals(AiRouteTier.LOCAL_LLM, ModelRouter.decide("hi", NetworkUtils.MODE_OFFLINE, false, false, localLlmLoaded = true).primary)
+        assertEquals(AiRouteTier.GEMINI_PRO, ModelRouter.decide("refactor kotlin architecture and review bug", NetworkUtils.MODE_AUTO, true, true, true).primary)
+        assertEquals(AiRouteTier.GEMINI_LITE, ModelRouter.decide("good morning", NetworkUtils.MODE_AUTO, true, true, true).primary)
+        assertEquals(AiRouteTier.VISION_GEMINI, ModelRouter.decide("what is this", NetworkUtils.MODE_AUTO, true, true, false, hasImage = true).primary)
+
+        // 4. MemoryStore & ChatStore search + keyword-relevant retrieval
+        val mems = listOf(
+            MemoryItem("1", "User prefers dark theme UI", "preference", 100L),
+            MemoryItem("2", "Working on Sarvesh Android Kotlin app", "project", 200L),
+            MemoryItem("3", "Buy milk tonight", "note", 300L)
+        )
+        assertEquals(1, MemoryStore.searchItems(mems, "kotlin").size)
+        assertEquals("2", MemoryStore.pickRelevantMemories(mems, "android kotlin build", 1).first().id)
+        val chats = listOf(ChatEntry("u", "check upwork mail", false, 1L), ChatEntry("a", "battery is 80%", false, 2L))
+        assertEquals(1, ChatStore.searchEntries(chats, "upwork").size)
+
+        // 5. Workflows conditional automation evaluator
+        assertTrue(Workflows.evaluateCondition("battery<30", 20, false, true, 12))
+        assertFalse(Workflows.evaluateCondition("battery<30", 50, false, true, 12))
+        assertTrue(Workflows.evaluateCondition("offline", 50, false, false, 12))
+        assertTrue(Workflows.evaluateCondition("night", 50, false, true, 23))
+
+        // 6. AgentTools code reviewer & GitHub repo normalizer
+        val findings = AgentTools.reviewCodeSnippet("val u = \"http://bad.example\"\neval(x)\ncatch(e){}")
+        assertTrue(findings.any { it.contains("http://") })
+        assertTrue(findings.any { it.contains("eval/exec") })
+        assertTrue(findings.any { it.contains("Empty catch") })
+        assertEquals("octocat/Hello-World", AgentTools.normalizeGithubRepo("https://github.com/octocat/Hello-World.git"))
+        assertNull(AgentTools.normalizeGithubRepo("not-a-repo"))
+
+        // 7. SecurityAuditor risk scoring & SecureVault redaction
+        val high = SecurityAuditor.scoreAppPermissions(
+            "SketchyApp", "com.bad.app",
+            listOf("android.permission.READ_SMS", "android.permission.SYSTEM_ALERT_WINDOW", "android.permission.REQUEST_INSTALL_PACKAGES")
+        )
+        assertEquals("HIGH", high.riskLevel)
+        assertTrue(high.riskScore >= 60)
+        val low = SecurityAuditor.scoreAppPermissions("CleanCalc", "com.calc.app", emptyList())
+        assertEquals("LOW", low.riskLevel)
+        assertFalse(SecureVault.redactSecret("Key is AIzaSyAbCdEfGhIjKlMnOpQrStUvWxYz12", "AIzaSyAbCdEfGhIjKlMnOpQrStUvWxYz12").contains("AIza"))
+    }
 }

@@ -81,8 +81,17 @@ object VoiceFix {
     }
 
     // Ranks all recognition candidates (top 5 from SpeechRecognizer) instead of blindly trusting index 0
-    fun pickBestCandidate(candidates: List<String>, wakeRx: Regex? = null): String {
+    fun pickBestCandidate(candidates: List<String>, wakeRx: Regex? = null, strictWake: Boolean = false): String {
         if (candidates.isEmpty()) return ""
+        if (strictWake) {
+            for (raw in candidates) {
+                val cleaned = normalize(raw)
+                if (cleaned.isNotBlank() && VoiceGate.hasStartWakePrefix(cleaned)) {
+                    return cleaned
+                }
+            }
+            return normalize(candidates[0])
+        }
         var bestText = normalize(candidates[0])
         var bestScore = Int.MIN_VALUE
 
